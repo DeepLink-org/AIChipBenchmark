@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Batch golden generation, graded accuracy, and gated performance; one process per case."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+from accuracy_grading import GRADE_ORDER, load_policy
+from discover_operators import imports_jax
+from operator_adapters import ADAPTER_VERSION
+from golden_io import file_hash
+from benchmark_operator import normalize_device
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DTYPES = {"fp32": "float32", "fp16": "float16", "bf16": "bfloat16", "fp64": "float64"}
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def select_operators(operator_dir, operator_list=None):
+    """Select JAX operators, preserving an explicit list's line order."""
+    if operator_list is None:
+        return sorted(p for p in operator_dir.glob("*.py") if imports_jax(p))
+
+    try:
+        lines = operator_list.read_text().splitlines()
+    except OSError as exc:
+        raise ValueError(f"cannot read operator list {operator_list}: {exc}") from exc
+
+    operators, seen = [], set()
+    for line_number, raw in enumerate(lines, 1):
+        entry = raw.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        name = Path(entry)
+        if name.name != entry:
+            raise ValueError(
+                f"{operator_list}:{line_number}: use a filename relative to --operator-dir, not a path: {entry}")
+        if not name.suffix:
+            name = name.with_suffix(".py")
+        elif name.suffix != ".py":
+            raise ValueError(f"{operator_list}:{line_number}: operator must be a .py file: {entry}")
+        path = operator_dir / name
+        if not path.is_file():
+            raise ValueError(f"{operator_list}:{line_number}: operator file does not exist: {path}")
+        resolved = path.resolve()
+        if resolved in seen:
+            raise ValueError(f"{operator_list}:{line_number}: duplicate operator: {name.name}")
+        if not imports_jax(path):
+            raise ValueError(f"{operator_list}:{line_number}: non-JAX operator is not valid here: {name.name}")
+        seen.add(resolved)
+        operators.append(path)
+    if not operators:
+        raise ValueError(f"operator list contains no operators: {operator_list}")
+    return operators
+
+
+def golden_ready(directory, op, with_backward, seed, profile="canonical"):
+    meta = read_json(directory / "meta.json")
+    if not meta or meta.get("schema_version") != 3 or meta.get("status") != "success":
+        return False
+    checks = {"op": op.stem, "reference_device": "cpu", "reference_dtype": "float64",
+              "with_backward": with_backward, "seed": seed, "framework": "jax",
+              "profile": profile, "adapter_version": ADAPTER_VERSION,
+              "matmul_precision": "highest", "jax_enable_x64": True,
+              "source_sha256": hashlib.sha256(op.read_bytes()).hexdigest()}
+    files = ["case.npz", "outputs.npz"] + (["gradients.npz"] if with_backward else [])
+    return all(meta.get(k) == v for k, v in checks.items()) and all((directory / f).is_file() and meta.get("artifact_sha256", {}).get(f) == file_hash(directory / f) for f in files)
+
+
+def accuracy_matches(path, golden, op, args, policy):
+    """Whether an accuracy result belongs to the requested case/configuration."""
+    result, meta = read_json(path), read_json(golden / "meta.json")
+    if not result or not meta or result.get("status") != "success":
+        return False
+    expected = {"op": op.stem, "dtype": DTYPES[args.dtype], "device": args.device,
+                "mode": "validate", "with_backward": args.with_backward,
+                "case_id": meta.get("case_id"), "policy_version": policy["version"],
+                "transcendental_factor": args.transcendental_factor, "framework": "jax",
+                "profile": args.profile, "adapter_version": ADAPTER_VERSION,
+                "policy_sha256": file_hash(args.policy)}
+    if any(result.get(k) != v for k, v in expected.items()):
+        return False
+    return True
+
+
+def accuracy_ready(path, golden, op, args, policy):
+    if not accuracy_matches(path, golden, op, args, policy):
+        return False
+    result = read_json(path)
+    grade = result.get("accuracy_grade")
+    return grade in GRADE_ORDER and GRADE_ORDER[grade] <= GRADE_ORDER[args.accept_grade]
+
+
+def run_child(command, output, log, mode, op, args):
+    """Stage JSON results atomically so a failed retry cannot expose a stale success."""
+    if args.dry_run:
+        import shlex
+        print(shlex.join(command + ["--output", str(output)]))
+        return {"op": op.stem, "mode": mode, "status": "dry_run"}
+    log.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output if mode == "golden" else output.with_name(output.name + "." + uuid.uuid4().hex + ".tmp")
+    command = command + ["--output", str(temporary)]
+    reason = None
+    with log.open("w") as stream:
+        try:
+            process = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                     timeout=args.timeout, check=False)
+            code = process.returncode
+        except subprocess.TimeoutExpired:
+            code, reason = 124, "operator process exceeded --timeout"
+        except OSError as exc:
+            code, reason = 1, str(exc)
+    result_file = output / ("meta.json" if code == 0 else "error.json") if mode == "golden" else temporary
+    result = read_json(result_file)
+    missing_payload = not isinstance(result, dict)
+    # A killed process or missing JAX may not have produced its own error JSON.
+    if not isinstance(result, dict) or (code not in (0, 2, 3)):
+        result = {"op": op.stem, "operator": op.stem, "mode": mode, "framework": "jax",
+                  "profile": args.profile, "with_backward": args.with_backward,
+                  "dtype": "float64" if mode == "golden" else DTYPES[args.dtype],
+                  "device": "cpu" if mode == "golden" else args.device,
+                  "status": "error", "accuracy_grade": None, "metrics": {}, "exec_eff": None,
+                  "error": reason or (result.get("error") if isinstance(result, dict) else None)
+                  or f"child exited with code {code}; see {log}"}
+    if mode != "golden":
+        write_json(temporary, result)
+        temporary.replace(output)
+    elif code != 0 or missing_payload:
+        # Keep a successful-but-empty child invocation visible as an error;
+        # otherwise a missing meta.json is easy to mistake for a transient log.
+        write_json(output / "error.json", result)
+    status = result.get("status", "error")
+    if code == 2:
+        status = "below_accept_grade"
+    elif code != 0 and status == "success":
+        status = "error"
+    print(f"  {mode}: {status}", flush=True)
+    return {"op": op.stem, "mode": mode, "status": status, "exit_code": code,
+            "accuracy_grade": result.get("accuracy_grade"), "log": str(log),
+            "result": str(output), "error": result.get("error")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--operator-dir", type=Path,
+                        default=SCRIPT_DIR.parent / "operators")
+    parser.add_argument("--operator-list", type=Path,
+                        help="optional text file with one JAX operator filename per line; order is preserved")
+    parser.add_argument("--mode", choices=["all", "golden", "validate", "performance"], default="all")
+    parser.add_argument("--device", type=normalize_device, default="gpu")
+    parser.add_argument("--profile", choices=["canonical", "small"], default="canonical")
+    parser.add_argument("--dtype", choices=DTYPES, default="fp32")
+    parser.add_argument("--output-dir", type=Path, default=SCRIPT_DIR / "results" / "batch")
+    parser.add_argument("--with-backward", action="store_true")
+    parser.add_argument("--accept-grade", choices=["S", "A", "B"], default="B")
+    parser.add_argument("--skip-accuracy-gate", action="store_true",
+                        help="measure performance regardless of accuracy grade; a compatible golden is still required")
+    parser.add_argument("--warmup", type=int, default=20)
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
+    parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--timeout", type=float, help="optional timeout in seconds for each operator/stage")
+    parser.add_argument("--dry-run", action="store_true", help="print planned commands only; no operators or writes")
+    args = parser.parse_args()
+    if args.warmup < 0 or args.iterations < 1 or (args.timeout is not None and args.timeout <= 0):
+        parser.error("invalid warmup, iterations or timeout")
+    args.operator_dir = args.operator_dir.resolve()
+    args.operator_list = args.operator_list.resolve() if args.operator_list else None
+    args.output_dir = args.output_dir.resolve()
+    args.policy = args.policy.resolve()
+    try:
+        operators = select_operators(args.operator_dir, args.operator_list)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not operators:
+        parser.error("no JAX operator files found")
+    policy = load_policy(args.policy)
+    scope = "forward_backward" if args.with_backward else "forward"
+    root = args.output_dir / args.profile / scope
+    target = f"{args.device.replace(':', '_')}/{args.dtype}"
+    outcomes, report_paths = [], []
+    if not args.dry_run:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "operator_files.txt").write_text("".join(p.name + "\n" for p in operators))
+    for index, op in enumerate(operators, 1):
+        print(f"[{index}/{len(operators)}] {op.stem}", flush=True)
+        golden = root / "golden" / op.stem
+        accuracy = root / "accuracy" / target / (op.stem + ".json")
+        performance = root / "perf" / target / (op.stem + ".json")
+        common = [sys.executable, str(SCRIPT_DIR / "benchmark_operator.py"), "--file", str(op),
+                  "--policy", str(args.policy), "--seed", str(args.seed), "--profile", args.profile]
+        if args.with_backward:
+            common += ["--with-backward"]
+        if args.mode in ("all", "golden"):
+            if not args.dry_run and golden_ready(golden, op, args.with_backward, args.seed, args.profile):
+                print("  golden: reused compatible CPU FP64 reference", flush=True)
+                outcomes.append({"op": op.stem, "mode": "golden", "status": "reused", "result": str(golden)})
+            else:
+                outcome = run_child(common + ["--mode", "golden", "--device", "cpu", "--dtype", "fp64"],
+                                    golden, root / "logs" / "golden" / (op.stem + ".log"), "golden", op, args)
+                outcomes.append(outcome)
+        if args.mode == "golden":
+            continue
+        if not args.dry_run and not golden_ready(golden, op, args.with_backward, args.seed, args.profile):
+            outcomes.append({"op": op.stem, "mode": args.mode, "status": "skipped_no_valid_golden"})
+            print("  skipped: no compatible CPU FP64 golden", flush=True)
+            continue
+        target_args = common + ["--device", args.device, "--dtype", args.dtype, "--golden", str(golden)]
+        if args.mode in ("all", "validate"):
+            outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
+                                                     "--transcendental-factor", str(args.transcendental_factor)],
+                                      accuracy, root / "logs" / "accuracy" / target / (op.stem + ".log"),
+                                      "validate", op, args))
+            if not args.dry_run:
+                report_paths.append(accuracy)
+        if args.mode == "validate":
+            continue
+        if not args.dry_run and not args.skip_accuracy_gate and not accuracy_ready(accuracy, golden, op, args, policy):
+            outcomes.append({"op": op.stem, "mode": "performance", "status": "skipped_accuracy_gate"})
+            print(f"  performance skipped: requires accuracy >= {args.accept_grade}", flush=True)
+            continue
+        if args.mode == "performance" and not args.dry_run and accuracy_matches(accuracy, golden, op, args, policy):
+            report_paths.append(accuracy)
+        outcomes.append(run_child(target_args + ["--mode", "performance", "--warmup", str(args.warmup),
+                                                 "--iterations", str(args.iterations)],
+                                  performance, root / "logs" / "perf" / target / (op.stem + ".log"),
+                                  "performance", op, args))
+        if not args.dry_run:
+            report_paths.append(performance)
+    if args.dry_run:
+        return 0
+    summary_dir = root / "reports" / target
+    write_json(summary_dir / (args.mode + ".summary.json"),
+               {"mode": args.mode, "framework": "jax", "profile": args.profile, "operator_count": len(operators),
+                "skip_accuracy_gate": args.skip_accuracy_gate, "accept_grade": args.accept_grade,
+                "operator_list": str(args.operator_list) if args.operator_list else None,
+                "stage_status_counts": dict(Counter(row["status"] for row in outcomes)), "outcomes": outcomes})
+    if report_paths:
+        # Use only files selected during this invocation, not stale results from older runs.
+        subprocess.run([sys.executable, str(SCRIPT_DIR / "summarize_results.py"), "--inputs",
+                        *map(str, report_paths), "--output", str(summary_dir / (args.mode + ".report.json")),
+                        "--csv", str(summary_dir / (args.mode + ".report.csv"))], check=True)
+    print(f"Results: {root}\nSummary: {summary_dir / (args.mode + '.summary.json')}")
+    return 0 if all(row["status"] in ("success", "reused") for row in outcomes) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

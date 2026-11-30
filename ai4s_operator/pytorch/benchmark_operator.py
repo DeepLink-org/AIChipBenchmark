@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Single-file AI4S runner; accuracy policy is defined by 算子.md."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import math
+import random
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import torch
+from accuracy_grading import GRADE_ORDER, compare_outputs, load_policy, tensor_leaves, worst_grade
+
+DTYPES = {"fp32": torch.float32, "fp16": torch.float16,
+          "bf16": torch.bfloat16, "fp64": torch.float64, "native": None}
+NAMES = {"fp32": "float32", "fp16": "float16", "bf16": "bfloat16",
+         "fp64": "float64", "native": "native"}
+
+
+def seed_all(seed):
+    random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def load_module(path):
+    name = "ai4s_" + hashlib.sha256(str(path).encode()).hexdigest()[:16]
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot import {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def map_tree(value, fn):
+    if isinstance(value, torch.Tensor):
+        return fn(value)
+    if isinstance(value, list):
+        return [map_tree(v, fn) for v in value]
+    if isinstance(value, tuple):
+        return tuple(map_tree(v, fn) for v in value)
+    if isinstance(value, dict):
+        return {k: map_tree(v, fn) for k, v in value.items()}
+    return value
+
+
+def cpu_copy(value):
+    return map_tree(value, lambda t: t.detach().cpu().clone())
+
+
+def convert_tensor(t, device, dtype):
+    destination_dtype = t.dtype
+    if dtype is not None:
+        if t.is_complex():
+            destination_dtype = torch.complex128 if dtype == torch.float64 else torch.complex64
+        elif t.is_floating_point():
+            destination_dtype = dtype
+    return t.to(device=device, dtype=destination_dtype)
+
+
+def plain_state(model):
+    # Capture public tensor attributes that are not registered buffers/parameters.
+    return {name: {key: cpu_copy(value) for key, value in vars(module).items()
+                   if not key.startswith("_") and tensor_leaves(value)}
+            for name, module in model.named_modules()}
+
+
+def restore_plain_state(model, state):
+    modules = dict(model.named_modules())
+    for name, attrs in state.items():
+        for key, value in attrs.items():
+            setattr(modules[name], key, cpu_copy(value))
+
+
+def move_model(model, device, dtype):
+    model._apply(lambda t: convert_tensor(t, device, dtype))
+    for module in model.modules():
+        for key, value in list(vars(module).items()):
+            if key.startswith("_") or not tensor_leaves(value):
+                continue
+            # Preserve intentional CPU integer index attributes in Bounding models.
+            setattr(module, key, map_tree(value, lambda t: convert_tensor(t, device, dtype)
+                                         if t.is_floating_point() or t.is_complex() else t))
+    return model.eval()
+
+
+def torch_load(path):
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False)
+    except TypeError:
+        return torch.load(path, map_location="cpu")
+
+
+def prepare(args, device, dtype):
+    """Replay saved initial state and input values; never regenerate golden inputs."""
+    metadata = None
+    if args.golden:
+        metadata = json.loads((args.golden / "meta.json").read_text())
+        if metadata.get("schema_version") != 2:
+            raise ValueError("old golden format: regenerate with CPU FP64 using this runner")
+        if metadata["source_sha256"] != file_hash(args.file):
+            raise ValueError("operator source changed since golden generation")
+        seed = metadata["seed"]
+    else:
+        seed = args.seed
+    seed_all(seed)
+    module = load_module(args.file)
+    model = module.Model(*module.get_init_inputs())
+    if metadata:
+        if file_hash(args.golden / "case.pt") != metadata["case_sha256"]:
+            raise ValueError("golden case.pt checksum mismatch")
+        case = torch_load(args.golden / "case.pt")
+        model.load_state_dict(case["state_dict"])
+        restore_plain_state(model, case["plain_state"])
+        inputs = case["inputs"]
+    else:
+        inputs = module.get_inputs()
+        # Snapshot BEFORE forward: original inputs may be modified in place.
+        case = {"inputs": cpu_copy(inputs), "state_dict": cpu_copy(model.state_dict()),
+                "plain_state": plain_state(model)}
+    model = move_model(model, device, dtype)
+    inputs = map_tree(inputs, lambda t: convert_tensor(t.detach(), device, dtype))
+    seed_all(seed)  # get_inputs() often changes RNG state internally.
+    return model, inputs, case, metadata
+
+
+def fresh_inputs(inputs, backward=False):
+    leaves = map_tree(inputs, lambda t: t.detach().clone().requires_grad_(
+        backward and (t.is_floating_point() or t.is_complex())))
+    # Non-leaf copies permit in-place operators while keeping input gradients on leaves.
+    arguments = map_tree(leaves, lambda t: t.clone() if t.requires_grad else t)
+    return leaves, arguments
+
+
+def execute(model, inputs, args, override):
+    leaves, arguments = fresh_inputs(inputs, args.with_backward)
+    if hasattr(model, "previous_re"):
+        model.previous_re = None
+    model.zero_grad(set_to_none=True)
+    with torch.set_grad_enabled(args.with_backward or override.get("requires_autograd_forward", False)):
+        output = model(*arguments)
+        if args.with_backward:
+            tensors = [t for t in tensor_leaves(output).values() if t.requires_grad]
+            if not tensors:
+                raise ValueError("backward requested but output has no differentiable tensor")
+            torch.autograd.backward(tensors, [torch.ones_like(t) for t in tensors])
+    gradients = {
+        "inputs": {name: cpu_copy(t.grad) if t.grad is not None else None
+                   for name, t in tensor_leaves(leaves, "input").items()},
+        "parameters": {name: cpu_copy(p.grad) if p.grad is not None else None
+                       for name, p in model.named_parameters()},
+    } if args.with_backward else None
+    return output, gradients
+
+
+def base_result(args, device, policy):
+    return {"schema_version": 2, "framework": "pytorch", "op": args.file.stem, "operator": args.file.stem,
+            "dtype": NAMES[args.dtype], "mode": args.mode, "device": str(device),
+            "accuracy_grade": None, "exec_eff": None, "metrics": {},
+            "policy_version": policy["version"], "with_backward": args.with_backward,
+            "torch_version": str(torch.__version__), "cuda_version": torch.version.cuda}
+
+
+def run_smoke(args, device, policy, override):
+    model, inputs, _, _ = prepare(args, device, DTYPES[args.dtype])
+    output, _ = execute(model, inputs, args, override)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return {**base_result(args, device, policy), "status": "success",
+            "output_shapes": [list(t.shape) for t in tensor_leaves(output).values()],
+            "note": "execution check only; numerical accuracy is not evaluated"}
+
+
+def run_golden(args, device, policy, override):
+    if device.type != "cpu" or args.dtype != "fp64":
+        raise ValueError("standard golden requires --device cpu --dtype fp64; no silent fallback")
+    if args.golden:
+        raise ValueError("golden generation does not take --golden")
+    if (args.output / "meta.json").exists():
+        raise ValueError("golden destination already exists; use a new output directory")
+    model, inputs, case, _ = prepare(args, device, torch.float64)
+    output, gradients = execute(model, inputs, args, override)
+    for name, tensor in tensor_leaves(output).items():
+        if (tensor.is_floating_point() or tensor.is_complex()) and torch.isnan(tensor).any():
+            raise ValueError(f"CPU reference contains NaN at {name}; reference generation failed")
+    narrowed = {name: str(t.dtype) for name, t in tensor_leaves(output).items()
+                if (t.is_floating_point() and t.dtype != torch.float64)
+                or (t.is_complex() and t.dtype != torch.complex128)}
+    if narrowed:
+        raise ValueError(f"CPU reference returned narrowed outputs; a per-operator FP64 adapter is required: {narrowed}")
+    args.output.mkdir(parents=True, exist_ok=True)
+    torch.save(case, args.output / "case.pt")
+    torch.save(cpu_copy(output), args.output / "outputs.pt")
+    if gradients is not None:
+        torch.save(gradients, args.output / "gradients.pt")
+    metadata = {**base_result(args, device, policy), "status": "success", "seed": args.seed,
+                "source_sha256": file_hash(args.file), "case_sha256": file_hash(args.output / "case.pt"),
+                "reference_device": "cpu", "reference_dtype": "float64",
+                "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()},
+                "comparison": override.get("comparison", "elementwise"),
+                "requires_autograd_forward": override.get("requires_autograd_forward", False)}
+    metadata["case_id"] = metadata["case_sha256"]
+    write_json(args.output / "meta.json", metadata)
+    return metadata
+
+
+def run_validate(args, device, policy, override):
+    if args.dtype == "native":
+        raise ValueError("graded validation requires an explicit fp32/fp16/bf16/fp64 dtype")
+    if override.get("comparison") == "statistical_required":
+        return {**base_result(args, device, policy), "status": "needs_statistical_test",
+                "reason": "random sampling requires a distribution-specific test, not elementwise comparison"}
+    model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    if metadata["reference_device"] != "cpu" or metadata["reference_dtype"] != "float64":
+        raise ValueError("reference must be generated on CPU with FP64")
+    if args.with_backward and not metadata.get("with_backward"):
+        raise ValueError("generate golden with --with-backward before comparing gradients")
+    output, gradients = execute(model, inputs, args, override)
+    evaluation = compare_outputs(output, torch_load(args.golden / "outputs.pt"), args.dtype,
+                                 policy, args.transcendental_factor)
+    result = {**base_result(args, device, policy), **evaluation, "status": "success",
+              "case_id": metadata["case_id"], "reference_device": "cpu", "reference_dtype": "float64",
+              "required_fraction": policy["required_fraction"],
+              "transcendental_factor": args.transcendental_factor,
+              "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()}}
+    if args.with_backward:
+        expected_grads = torch_load(args.golden / "gradients.pt")
+        gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy, args.transcendental_factor)
+        result["gradient_evaluation"] = gradient_result
+        result["forward_grade"] = result["accuracy_grade"]
+        result["accuracy_grade"] = worst_grade([result["accuracy_grade"], gradient_result["accuracy_grade"]])
+    grade = result["accuracy_grade"]
+    result["passed"] = grade is not None and GRADE_ORDER[grade] <= GRADE_ORDER[args.accept_grade]
+    result["accept_grade"] = args.accept_grade
+    if grade is None:
+        result["status"] = "not_evaluated"
+    return result
+
+
+def synchronize(device):
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
+def run_performance(args, device, policy, override):
+    model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
+    samples, wall_samples = [], []
+    if device.type == "cuda":
+        start_event = torch.cuda.Event(enable_timing=True)
+        end_event = torch.cuda.Event(enable_timing=True)
+    for iteration in range(args.warmup + args.iterations):
+        # Copies, state reset and zero_grad are outside the timed region.
+        leaves, arguments = fresh_inputs(inputs, args.with_backward)
+        model.zero_grad(set_to_none=True)
+        if hasattr(model, "previous_re"):
+            model.previous_re = None
+        synchronize(device)
+        if device.type == "cuda" and iteration == args.warmup:
+            torch.cuda.reset_peak_memory_stats(device)
+        with torch.set_grad_enabled(grad_enabled):
+            wall_start = time.perf_counter()
+            if device.type == "cuda":
+                start_event.record(torch.cuda.current_stream(device))
+            output = model(*arguments)
+            if args.with_backward:
+                tensors = [t for t in tensor_leaves(output).values() if t.requires_grad]
+                if not tensors:
+                    raise ValueError("backward requested but output has no differentiable tensor")
+                torch.autograd.backward(tensors, [torch.ones_like(t) for t in tensors])
+                del tensors
+            if device.type == "cuda":
+                end_event.record(torch.cuda.current_stream(device))
+            synchronize(device)
+            wall_us = (time.perf_counter() - wall_start) * 1e6
+            elapsed_us = start_event.elapsed_time(end_event) * 1000 if device.type == "cuda" else wall_us
+        if iteration >= args.warmup:
+            samples.append(elapsed_us)
+            wall_samples.append(wall_us)
+        del output, arguments, leaves
+    ordered = sorted(samples)
+    result = {**base_result(args, device, policy), "status": "success",
+              "case_id": metadata["case_id"] if metadata else None,
+              "seed": metadata["seed"] if metadata else args.seed,
+              "warmup": args.warmup, "iterations": args.iterations,
+              "grad_enabled": grad_enabled,
+              "timing_method": "cuda_event" if device.type == "cuda" else "cpu_perf_counter",
+              "timing_scope": "Model.forward+backward" if args.with_backward else "Model.forward",
+              "metrics": {"kernel_time_us": statistics.median(samples),
+                          "mean_time_us": statistics.mean(samples),
+                          "p95_time_us": ordered[max(0, math.ceil(len(samples) * 0.95) - 1)],
+                          "wall_time_us": statistics.median(wall_samples)}}
+    if device.type == "cuda":
+        result["metrics"]["peak_memory_mib"] = torch.cuda.max_memory_allocated(device) / 1024**2
+    if args.baseline_result:
+        baseline = json.loads(args.baseline_result.read_text())
+        for key in ("op", "dtype", "case_id", "with_backward", "timing_method", "timing_scope", "grad_enabled"):
+            if baseline.get(key) != result.get(key):
+                raise ValueError(f"performance baseline mismatch: {key}")
+        if baseline.get("status") != "success" or not result["case_id"]:
+            raise ValueError("efficiency requires a successful baseline and the same --golden case")
+        base_time = baseline["metrics"]["kernel_time_us"]
+        target_time = result["metrics"]["kernel_time_us"]
+        if not math.isfinite(base_time) or base_time <= 0 or target_time <= 0:
+            raise ValueError("baseline/target latency must be finite and positive")
+        result["metrics"]["base_time_us"] = base_time
+        result["exec_eff_ratio"] = base_time / target_time
+        result["exec_eff"] = f"{base_time / target_time * 100:.2f}%"
+    return result
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--file", required=True, type=Path)
+    parser.add_argument("--mode", required=True, choices=["smoke", "golden", "validate", "performance"])
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--dtype", choices=DTYPES)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--golden", type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--policy", type=Path)
+    parser.add_argument("--accept-grade", choices=["S", "A", "B"], default="B")
+    parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--warmup", type=int, default=20)
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--with-backward", action="store_true")
+    parser.add_argument("--baseline-result", type=Path)
+    # Fail explicitly instead of silently treating legacy tolerances as standard grades.
+    parser.add_argument("--atol", type=float)
+    parser.add_argument("--rtol", type=float)
+    args = parser.parse_args()
+    if args.atol is not None or args.rtol is not None:
+        parser.error("use accuracy_policy.json for grading; --atol/--rtol have been retired")
+    if args.mode in ("validate", "performance") and args.golden is None:
+        parser.error("--golden is required in validate/performance mode")
+    if args.iterations < 1 or args.warmup < 0:
+        parser.error("iterations must be positive and warmup nonnegative")
+    args.file = args.file.resolve()
+    args.dtype = args.dtype or ("fp64" if args.mode == "golden" else "fp32")
+    device = torch.device(("cpu" if args.mode == "golden" else
+                           ("cuda" if torch.cuda.is_available() else "cpu"))
+                          if args.device == "auto" else args.device)
+    policy = load_policy(args.policy)
+    override = policy.get("operator_overrides", {}).get(args.file.stem, {})
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    if hasattr(torch, "set_float32_matmul_precision"):
+        torch.set_float32_matmul_precision("highest")
+    try:
+        if device.type not in ("cpu", "cuda"):
+            raise ValueError("this runner currently supports CPU and CUDA-compatible backends")
+        result = {"smoke": run_smoke, "golden": run_golden,
+                  "validate": run_validate, "performance": run_performance}[args.mode](args, device, policy, override)
+        exit_code = 0
+        if result.get("status") in ("needs_statistical_test", "not_evaluated"):
+            exit_code = 3
+        elif result.get("passed") is False:
+            exit_code = 2
+    except Exception as exc:
+        result = {**base_result(args, device, policy), "status": "error",
+                  "error_type": type(exc).__name__, "error": str(exc)}
+        exit_code = 1
+    if args.mode != "golden":
+        write_json(args.output, result)
+    elif exit_code:
+        write_json(args.output / "error.json", result)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

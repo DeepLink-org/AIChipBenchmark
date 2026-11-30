@@ -1,0 +1,27 @@
+# Python bytecode and local caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local virtual environments and dotenv files
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Generated benchmark outputs and temporary reports
+*/results/
+results/
+*.log
+.operator_shards.*
+
+# Notebook/editor/OS metadata
+.ipynb_checkpoints/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

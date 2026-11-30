@@ -1,0 +1,12 @@
+{
+  "framework": "jax",
+  "operator_dir": "/mnt/shared-storage-user/ailab-sys/chenyuxiao/Operate/ai4s_op/ai4s_operator_tests/operators",
+  "count": 5,
+  "files": [
+    "GraphCastMeshMessagePassing_jax.py",
+    "Grid2MeshBipartite.py",
+    "Mesh2GridDecode.py",
+    "MeshInteraction.py",
+    "MeshMessagePassingEdgeNodeUpdate.py"
+  ]
+}
