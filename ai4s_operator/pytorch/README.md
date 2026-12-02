@@ -2,9 +2,9 @@
 
 原目录中的 PyTorch 脚本已移至本目录；现在从 `pytorch/` 执行下列命令。分级配置与 JAX 工具共用上一级的 `accuracy_policy.json`。文件命名迁移及全部路径参数见[总 README](../README.md)。
 
-**批量精度和性能测试的主入口是 `benchmark_batch.py`。** 它默认自动查找非 JAX 算子，也可以通过 `--operator-list` 指定 TXT 清单，依次完成 **CPU FP64 基准生成 → 目标设备精度分级 → 达到验收等级后测性能 → 汇总结果**。
+**批量精度和性能测试的主入口是 `benchmark_batch.py`。** 它默认自动查找非 JAX 算子，也可以通过 `--operator-list` 指定 TXT 清单，依次完成 **对齐 golden 生成（按 dtype 量化输入/权重 + CPU FP64 计算 + 输出窄化）→ 目标设备精度分级 → 达到验收等级后测性能 → 汇总结果**。
 
-默认算子目录为统一的 [算子源码目录](../operators)，目前有 **95 个非 JAX 算子**，执行时会重新扫描。测试使用各文件提供的 `Model`、`get_init_inputs()`、`get_inputs()`，采用文件自带的原始输入规模和 PyTorch Eager，不需要先执行 CMake/Make。
+默认算子目录为统一的 [算子源码目录](../operators)，目前有 **92 个非 JAX 算子**，执行时会重新扫描。测试使用各文件提供的 `Model`、`get_init_inputs()`、`get_inputs()`，采用文件自带的原始输入规模和 PyTorch Eager，不需要先执行 CMake/Make。
 
 分级依据：[算子.md](../算子.md)。本文主要流程示例包含 **前向、梯度精度校验，以及前向＋反向性能测试**；只测前向的用法见第 5 节。文档中的命令需要由使用者执行，示例数据不是实测结果。
 
@@ -15,10 +15,10 @@
 ```mermaid
 flowchart TD
     A[准备 Python、PyTorch 和目标设备环境] --> B[自动扫描非 JAX 算子]
-    B --> C[为当前算子生成或复用 CPU FP64 golden]
+    B --> C[为当前算子生成或复用当前 dtype 的对齐 golden]
     C --> D{基准是否有效}
     D -->|否| E[记录失败或跳过原因]
-    D -->|是| F[目标设备精度分级：S/A/B/C/F]
+    D -->|是| F[目标设备精度分级：配置等级 ladder，默认 S/A/B/C/F]
     F --> G{是否达到 accept-grade}
     G -->|否或未评级| E
     G -->|是| H[预热并重复执行性能测试]
@@ -50,7 +50,7 @@ python -c 'import torch; print("PyTorch:", torch.__version__); print("CUDA:", to
 
 | 设置 | 本文示例 | 含义 |
 |---|---|---|
-| 待测设备/精度 | `--device cuda --dtype fp32` | 在 GPU 上测试 FP32；CPU 基准始终为 FP64 |
+| 待测设备/精度 | `--device cuda --dtype fp32` | 在 GPU 上测试 FP32；CPU 参考按被测 dtype 对齐（FP64 计算后窄化回该 dtype） |
 | 测试范围 | `--with-backward` | 生成梯度、校验梯度，性能测前向＋反向 |
 | 验收门槛 | `--accept-grade S` | 只有 S 级进入性能阶段；可按项目要求改成 A 或 B |
 
@@ -71,7 +71,7 @@ python benchmark_batch.py --mode all \
 这条命令会：
 
 1. 扫描全部非 JAX `.py` 文件，保存文件清单。
-2. 对每个算子生成或复用 CPU FP64 基准，保存输入、初始模型状态、前向输出及梯度。
+2. 对每个算子生成或复用当前 dtype 的对齐基准，保存量化输入、初始模型状态、窄化前向输出及梯度。
 3. 在目标设备上加载同一份输入和模型状态，对前向输出、输入梯度和参数梯度分别评级。
 4. 整体精度达到 S 的算子进入性能测试，预热 20 次，再测量 100 次。
 5. 记录各阶段成功、失败和跳过原因，自动汇总 JSON/CSV。
@@ -120,22 +120,22 @@ Precious3 的两个模态投影测例已按输入用途区分命名：
 
 分阶段方式适合先集中生成 CPU 基准，再到目标 GPU 环境执行验证和性能。三步须保持 **结果根目录、算子目录、seed、前后向范围**一致；第 2、3 步还须保持目标设备、dtype 和评分配置一致。
 
-### 第一步：批量生成 CPU FP64 基准及梯度
+### 第一步：批量生成对齐基准及梯度（按 dtype）
 
 ```bash
 python benchmark_batch.py --mode golden \
-    --with-backward \
+    --dtype fp32 --with-backward \
     --output-dir results/batch
 ```
 
-这一阶段固定在 **CPU FP64** 上计算，不执行 GPU 性能测试。成功的每个算子生成：
+这一阶段把输入/权重按 `--dtype` 量化后在 **CPU FP64** 上计算参考，再把输出窄化回该 dtype，不执行 GPU 性能测试。golden 按 dtype 独立、不跨 dtype 复用。成功的每个算子生成：
 
 ```text
 results/batch/forward_backward/golden/<算子名>/
-├── case.pt          # 前向前的输入、初始权重/缓冲区和公开 Tensor 属性
-├── outputs.pt       # CPU FP64 前向输出
-├── gradients.pt     # 输入梯度和模型参数梯度
-└── meta.json        # 源文件/输入状态哈希、seed、参考精度和环境信息
+├── case.pt          # 被测 dtype 量化的输入、初始权重/缓冲区和公开 Tensor 属性
+├── outputs.pt       # CPU FP64 计算后窄化回被测 dtype 的前向输出
+├── gradients.pt     # 同样窄化回被测 dtype 的输入梯度和模型参数梯度
+└── meta.json        # 源文件/输入状态哈希、seed、reference_dtype=float64、target_dtype、aligned 等
 ```
 
 `gradients.pt` 包含 `inputs` 和 `parameters` 两部分。没有参数的算子，参数梯度部分可以为空；某个输入未参与可微路径时，其梯度可能为 `None`。如果算子完全没有可微输出，要求 `--with-backward` 会记录错误，不会制造梯度文件。
@@ -149,7 +149,7 @@ python benchmark_batch.py --mode validate \
     --output-dir results/batch
 ```
 
-这一阶段读取第一步的 CPU FP64 基准，在 GPU 上计算 FP32 结果。输出包含前向评级、梯度评级、整体评级、误差指标和是否达到验收门槛。没有有效基准的算子会跳过并记录原因。
+这一阶段读取第一步同 dtype 的对齐基准，在 GPU 上计算 FP32 结果。输出包含前向评级、梯度评级、整体评级、误差指标和是否达到验收门槛。没有有效基准（含 target_dtype 不匹配）的算子会跳过并记录原因。
 
 结果位置：
 
@@ -300,23 +300,26 @@ python benchmark_batch.py --mode all \
 
 ### 换成 FP16/BF16
 
-保留同一份 CPU FP64 golden，修改目标验证和性能阶段的 dtype。以下示例选择至少 B 级作为 FP16 验收门槛：
+对齐 golden 按 dtype 独立生成，**不能跨 dtype 复用**：换 fp16/bf16 须为该 dtype 重新生成对齐 golden（输入/权重量化到该 dtype、CPU FP64 计算、输出窄化回该 dtype），再验证和测性能。以下示例选择至少 B 级作为 FP16 验收门槛：
 
 ```bash
+# 先生成 fp16 对齐 golden
+python benchmark_batch.py --mode golden --dtype fp16 --with-backward --output-dir results/batch_fp16
+
 python benchmark_batch.py --mode validate \
     --device cuda --dtype fp16 --with-backward --accept-grade B \
-    --output-dir results/batch
+    --output-dir results/batch_fp16
 
 python benchmark_batch.py --mode performance \
     --device cuda --dtype fp16 --with-backward --accept-grade B \
-    --output-dir results/batch
+    --output-dir results/batch_fp16
 ```
 
-BF16 用 `--dtype bf16`，目标 FP64 用 `--dtype fp64`。CPU golden 始终保持 FP64，不需因目标 dtype 改变而重建。目标数据类型改变后，要先生成对应 dtype 的精度记录，才能进入性能阶段。
+BF16 用 `--dtype bf16`，目标 FP64 用 `--dtype fp64`，各自生成对应 dtype 的对齐 golden（建议用独立输出目录）。`--mode all` 会自动按当前 dtype 生成/复用对齐 golden。
 
 ### 重跑与结果复用
 
-- 再次运行 `all` 或 `golden` 时，兼容的新版 CPU FP64 golden 会复用。兼容检查包含源文件、seed、前后向范围等；重放时还会校验输入状态文件哈希。
+- 再次运行 `all` 或 `golden` 时，兼容的对齐 golden 会复用。兼容检查包含源文件、seed、目标 dtype（`target_dtype`）、前后向范围等；重放时还会校验输入状态文件哈希。不同 dtype 的 golden 不互相复用。
 - `all` 会重新执行精度和符合门槛的性能测试；不会因为旧的精度 JSON 已存在就自动跳过。
 - 修改源文件或 seed 后，应使用新的 `--output-dir`；已有且不匹配的 golden 不会被覆盖成新基准。
 - 旧版 GPU/FP32 golden 需要重新生成；之前单算子示例的 `results/golden/CFConv` 不会自动迁移到批量目录。
@@ -331,9 +334,9 @@ BF16 用 `--dtype bf16`，目标 FP64 用 `--dtype fp64`。CPU golden 始终保�
 | `--operator-list` | 不启用 | TXT 清单，每行一个相对于 `--operator-dir` 的算子文件名 |
 | `--mode` | `all` | `all`、`golden`、`validate`、`performance` |
 | `--device` | `cuda` | 待测设备；golden 计算固定用 CPU |
-| `--dtype` | `fp32` | 待测精度；golden 计算固定用 FP64 |
+| `--dtype` | `fp32` | 待测精度；golden 按此 dtype 对齐生成（量化输入/权重 + FP64 计算 + 输出窄化） |
 | `--with-backward` | 不启用 | 开启梯度生成/校验及前向＋反向计时 |
-| `--accept-grade` | `B` | 验收门槛 S/A/B |
+| `--accept-grade` | 配置 `grades.accept_grade`（默认 B） | 验收门槛，取值须在配置等级 ladder 内 |
 | `--output-dir` | 脚本目录下 `results/batch` | 各阶段共同的结果根目录 |
 | `--warmup` / `--iterations` | `20` / `100` | 性能预热/测量次数 |
 | `--seed` | `42` | 初始化种子，基准阶段与后续阶段保持一致 |
@@ -384,7 +387,7 @@ python benchmark_operator.py \
 
 ## 7. 精度如何计算和分级
 
-策略配置：[accuracy_policy.json](../accuracy_policy.json)；实现：[accuracy_grading.py](accuracy_grading.py)。
+策略配置：[accuracy_policy.json](../accuracy_policy.json)（默认 wiki S/A/B/C/F）、[accuracy_policy_docx.json](../accuracy_policy_docx.json)（智源 docx pass/fail 示例）；schema 与加等级方法见 [ACCURACY_POLICY.md](../ACCURACY_POLICY.md)；实现：[accuracy_grading.py](accuracy_grading.py)。等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组均由配置定义，加等级只需改配置。
 
 ```text
 absolute_error[i] = |test[i] - ref[i]|
@@ -392,7 +395,7 @@ relative_error[i] = absolute_error[i] / max(|ref[i]|, epsilon)
 matched[i] = absolute_error[i] <= Atol + Rtol * |ref[i]|
 ```
 
-每个输出张量分别从 S、A、B 检查，取 **≥99.9%** 的有限元素满足组合容差的最高等级。1000 个元素允许 1 个离群点，999 个元素不允许 1 个离群点。多个输出取最差等级；有梯度检查时，整体取前向与梯度中的较差等级。
+每个输出张量按配置的容差等级（默认 S/A/B）best-first 检查，取第一个满足**自身达标比例门槛**（默认 99.9%，可按等级/dtype/前向梯度侧别配置）的等级。默认 1000 个元素允许 1 个离群点，999 个不允许。多个输出取最差等级；有梯度检查时，整体取前向与梯度中的较差等级。
 
 每格为 `(Atol, Rtol)`：
 
@@ -407,11 +410,11 @@ matched[i] = absolute_error[i] <= Atol + Rtol * |ref[i]|
 
 ### 误差、梯度与参考的口径
 
-- 比较在 CPU FP64/complex128 上进行，保留复数虚部，不将参考结果降成 FP32。
+- 参考默认按被测 dtype 对齐：输入/权重量化到被测 dtype → CPU FP64 计算 → 输出窄化回被测 dtype；比较在 FP64/complex128 容器里做精确减法，两边同网格，隔离实现误差（剔除输入量化与输出表示误差），保留复数虚部。
 - `max_atol/max_rtol` 是所有浮点输出中的最大绝对/相对误差；`mean_atol/mean_rtol` 按有限元素数加权。
 - `cosine_similarity` 是各非零输出向量余弦相似度的最小值；零向量报告 `null`。原标准未设置余弦阈值，所以它是报告指标，不单独决定等级。
 - 相对误差显示的 epsilon：FP32/FP16/BF16 为 `1e-30`，FP64 为 `1e-300`；分级仍用原始组合容差公式。
-- 每输出的 `pass_fractions` 给出 S/A/B 达标比例。整数/布尔输出采用严格相等：全部相等为 S，否则 C，不计算浮点容差评级。
+- 每输出的 `pass_fractions` 给出各容差等级达标比例，`grade_fractions` 给出各等级门槛。整数/布尔输出严格相等：全部相等为 `integer_match_grade`（默认 S），否则 `integer_mismatch_grade`（默认 C），不计算浮点容差评级。
 - 梯度使用全 1 的上游梯度计算；不是在运行完整训练任务，也不包含优化器更新。
 - golden 保存前向前的数据，目标设备复用原始输入和初始模型状态，避免随机重建或原地修改导致不一致。
 - CPU FP64 不支持、参考出现 NaN、输出被源码强制降回低精度时记录错误，不自动改用 GPU/FP32。若原始 `get_inputs()` 只生成 BF16 数据，将其转为 FP64 不会恢复已经丢失的信息。

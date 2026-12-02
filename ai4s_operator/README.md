@@ -4,18 +4,18 @@
 
 ## 1. 项目用途
 
-本仓库用于对 AI for Science（AI4S）算子进行统一的可执行性、数值精度和性能测试。当前包含 100 个算子源文件：
+本仓库用于对 AI for Science（AI4S）算子进行统一的可执行性、数值精度和性能测试。当前包含 97 个算子源文件：
 
-- 95 个 PyTorch 算子；
+- 92 个 PyTorch 算子；
 - 5 个 JAX 算子。
 
 两套测试遵循同一条主线：
 
 ```text
 加载算子
-  → CPU FP64 生成 golden 基准
+  → 生成对齐 golden（输入/权重量化到被测 dtype → CPU FP64 计算 → 输出窄化回被测 dtype）
   → 目标设备/目标 dtype 执行
-  → 输出和梯度精度评级
+  → 输出和梯度精度评级（配置驱动）
   → 性能预热与重复计时
   → JSON/CSV 汇总
 ```
@@ -28,7 +28,9 @@
 ai4s_operator_tests_update/
 ├── README.md                         # 本完整说明（主入口）
 ├── 算子.md                           # 原始测试标准
-├── accuracy_policy.json              # PyTorch/JAX 共用评级策略
+├── accuracy_policy.json              # 默认评级策略（wiki S/A/B/C/F，配置驱动）
+├── accuracy_policy_docx.json         # 智源 docx pass/fail 合格制示例
+├── ACCURACY_POLICY.md                # 评级配置 schema 与加等级说明
 ├── operators/                        # 100 个算子源文件
 ├── pytorch/
 │   ├── benchmark_operator.py         # PyTorch 单算子入口
@@ -151,7 +153,7 @@ CUDA_VISIBLE_DEVICES=7 ...
 | 模式 | 作用 | 是否需要 golden |
 |---|---|---|
 | `smoke` | 单算子初始化并执行一次前向，检查能否运行 | 否 |
-| `golden` | CPU FP64 生成输入、状态、输出和可选梯度基准 | 否 |
+| `golden` | 按被测 dtype 量化输入/权重，CPU FP64 计算后窄化输出，生成对齐基准 | 否 |
 | `validate` | 在目标设备/dtype 上执行并进行精度评级 | 是 |
 | `performance` | 使用 golden 输入执行预热和性能计时 | 是 |
 | `all` | 依次执行 golden、validate、performance | 自动生成/复用 |
@@ -166,13 +168,13 @@ CUDA_VISIBLE_DEVICES=7 ...
 cd /mnt/shared-storage-user/ailab-sys/chenyuxiao/Operate/ai4s_operator_tests_update/pytorch
 ```
 
-以 `CFConv.py` 为例，先生成 golden：
+以 `CFConv.py` 为例，先生成 fp32 对齐 golden（`--dtype` 须与后续 validate/performance 一致）：
 
 ```bash
 python benchmark_operator.py \
   --file ../operators/CFConv.py \
   --mode golden \
-  --device cpu --dtype fp64 \
+  --device cpu --dtype fp32 \
   --with-backward \
   --output results/single/CFConv/golden
 ```
@@ -296,7 +298,7 @@ PyTorch 使用相同参数。此时仍会保存 `accuracy_grade` 和 `passed`，
 分阶段适合把 CPU golden 和 GPU 测试放在不同环境：
 
 ```bash
-# 1. 生成 CPU FP64 golden
+# 1. 生成 golden（JAX：CPU FP64；PyTorch：对齐 golden，--dtype 须与目标 dtype 一致）
 python benchmark_batch.py --mode golden --with-backward --output-dir results/batch
 
 # 2. 目标设备精度验证
@@ -309,7 +311,7 @@ python benchmark_batch.py --mode performance --device gpu --dtype fp32 \
   --warmup 20 --iterations 100 --output-dir results/batch
 ```
 
-PyTorch 命令只需将 `--device gpu` 改为 `--device cuda` 并进入 `pytorch/` 目录。三步必须保持算子目录、输出目录、seed、profile、前后向范围、设备和 dtype 一致。
+PyTorch 命令只需将 `--device gpu` 改为 `--device cuda` 并进入 `pytorch/` 目录；PyTorch 的 golden 阶段也须显式传 `--dtype fp32`（与 validate/performance 一致），因为对齐 golden 按 dtype 独立生成、不跨 dtype 复用。三步必须保持算子目录、输出目录、seed、profile、前后向范围、设备和 dtype 一致。
 
 ## 8. 通过 TXT 选择算子
 
@@ -388,7 +390,7 @@ CUDA_VISIBLE_DEVICES=7 python benchmark_batch.py \
 
 ## 10. 精度评级
 
-评级策略位于根目录的 [accuracy_policy.json](accuracy_policy.json)，原始标准位于 [算子.md](算子.md)。两套框架都对每个输出 Tensor 单独比较，再取最差等级。
+评级完全由配置文件驱动：等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组、达标比例门槛都在 policy 里定义，改标准/加等级不需要改代码。默认 [accuracy_policy.json](accuracy_policy.json) 为飞书 wiki「算子计算准确性分级标准」（S/A/B/C/F）；[accuracy_policy_docx.json](accuracy_policy_docx.json) 为智源「编译器与算子库 v6」pass/fail 合格制示例（单容差、fraction 1.0）。配置 schema 与加等级方法见 [ACCURACY_POLICY.md](ACCURACY_POLICY.md)。两套框架都对每个输出 Tensor 单独比较，再取最差等级。
 
 浮点元素的基本判定为：
 
@@ -398,7 +400,7 @@ relative_error = absolute_error / max(|reference|, epsilon)
 matched = absolute_error <= atol + rtol * |reference|
 ```
 
-默认要求至少 99.9% 的有限元素满足某一级别：
+每个容差等级自带达标比例门槛（默认 99.9%），取第一个满足自身门槛的等级（best-first）。默认 S/A/B 阈值（atol, rtol）：
 
 | dtype | S | A | B |
 |---|---|---|---|
@@ -407,36 +409,39 @@ matched = absolute_error <= atol + rtol * |reference|
 | BF16 | `(1e-5, 1.6e-2)` | `(1e-4, 3.2e-2)` | `(1e-3, 5e-2)` |
 | FP64 | `(1e-16, 1e-14)` | `(1e-14, 1e-12)` | `(1e-12, 1e-9)` |
 
-等级含义：
+等级含义（默认 ladder，可在配置中增删/重命名）：
 
-- `S`：最严格；
-- `A`：次严格；
-- `B`：基本接受；
-- `C`：未达到 B；
-- `F`：严重数值问题，例如异常非有限值、掩码不一致或意外全零坍塌。
+- `S`：最严格；`A`：次严格；`B`：基本接受；`C`：未达到 B；`F`：严重数值问题（异常非有限值、掩码不一致或意外全零坍塌）。
+- 加一个等级只需在 `grades.order` / `grades.tolerance_grades` 与 `thresholds[dtype]` 增加一条 `{atol, rtol, fraction}` 配置；各等级 fraction 相互独立。
+- `required_fraction` 可按 dtype（`required_fraction_by_dtype`）或前向/梯度侧别（`required_fraction_by_side`）覆盖，用于前向/梯度解耦门槛。
 
-`--accept-grade` 只影响 `passed` 和批量性能门禁，不改变实际计算出的 `accuracy_grade`。例如一个实际为 A 的算子，在 `--accept-grade S` 下是 `passed=false`，在 `--accept-grade A` 下是 `passed=true`。
+`--accept-grade` 只影响 `passed` 和批量性能门禁，不改变实际计算出的 `accuracy_grade`；缺省取配置 `grades.accept_grade`。例如一个实际为 A 的算子，在 `--accept-grade S` 下是 `passed=false`，在 `--accept-grade A` 下是 `passed=true`。
 
 特殊处理包括：
 
 - 整数/布尔输出严格相等比较，不先转 FP32；
-- 合法全零和同位置同符号 Inf 不自动判 F；
-- 目标低精度下的 FTZ 小量可按策略放宽 A/B；
-- `--transcendental-factor 2/3` 只放宽 A/B，S 不变；
+- 合法全零和同位置同符号 Inf 不自动判 fatal；
+- 目标低精度下的 FTZ 小量可按策略放宽指定等级（`ftz_apply_grades`，默认 A/B）；
+- `--transcendental-factor 2/3` 放宽 `transcendental_relax_grades` 指定的等级（默认 A/B，S 不变）；
+- 长归约算子可用 `operator_overrides[op].atol_scale` 登记归约调整系数（docx 口径，判据 `|err| <= atol*atol_scale + rtol*|ref|`）；
 - 随机采样算子可返回 `needs_statistical_test`，不会伪装成普通数值评级；
 - 启用 `--with-backward` 时，整体等级取前向和梯度等级中的较差者。
 
 ## 11. golden 基准与复用
 
-### PyTorch
+### PyTorch（默认对齐口径）
+
+golden 默认按被测 dtype 对齐生成（docx v6 §2.4.1）：输入与权重先量化到被测 dtype，CPU 上转 FP64 计算参考，输出再窄化回被测 dtype。设备与参考同精度同输入，比较隔离实现误差（剔除输入量化与输出表示误差）。
 
 ```text
 golden/<算子名>/
-├── case.pt        # 输入、state_dict、公开 Tensor 属性
-├── outputs.pt     # CPU FP64 前向输出
-├── gradients.pt   # 可选，CPU FP64 输入/参数梯度
-└── meta.json      # schema、seed、源码哈希、case_id、dtype 等
+├── case.pt        # 被测 dtype 量化的输入、state_dict、公开 Tensor 属性
+├── outputs.pt     # CPU FP64 计算后窄化回被测 dtype 的前向输出
+├── gradients.pt   # 可选，同样窄化回被测 dtype 的输入/参数梯度
+└── meta.json      # schema、seed、源码哈希、case_id、reference_dtype=float64、target_dtype、aligned 等
 ```
+
+golden 按 dtype 独立（meta 带 `target_dtype`），**不跨 dtype 复用**：fp32/fp16/bf16 各自生成对齐 golden。fp32 时输入量化为恒等、输出窄化可忽略，与旧 FP64 参考等价。
 
 ### JAX
 
@@ -453,13 +458,14 @@ golden 复用前会检查：
 - 源码 SHA256；
 - schema 版本；
 - CPU/FP64 参考设置；
+- 目标 dtype（PyTorch `target_dtype`，须与本次被测 dtype 一致）；
 - seed；
 - profile（JAX）；
 - 前向/反向范围；
 - JAX adapter 版本；
 - 数据文件校验和。
 
-源码、seed、profile 或前后向范围改变后，应生成新的 golden 或使用新的输出目录。CPU FP64 golden 是精度基准，不能直接作为 `exec_eff` 的性能分母。
+源码、seed、目标 dtype、profile 或前后向范围改变后，应生成新的 golden 或使用新的输出目录。golden 是精度基准，不能直接作为 `exec_eff` 的性能分母。
 
 ## 12. 性能指标
 
