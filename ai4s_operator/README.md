@@ -28,8 +28,8 @@
 ai4s_operator_tests_update/
 ├── README.md                         # 本完整说明（主入口）
 ├── 算子.md                           # 原始测试标准
-├── accuracy_policy.json              # 默认评级策略（wiki S/A/B/C/F，配置驱动；PyTorch/JAX 共用）
-├── accuracy_policy_docx.json         # 智源 docx pass/fail 合格制示例
+├── accuracy_policy.json              # 默认评级策略（多等级 S/A/B/C/F，配置驱动；PyTorch/JAX 共用）
+├── accuracy_policy_passfail.json     # 单容差 pass/fail 合格制示例
 ├── ACCURACY_POLICY.md                # 评级配置 schema 与加等级说明
 ├── metadata/
 │   └── operator_index.csv            # 算子领域、来源与校验信息索引表
@@ -393,7 +393,7 @@ CUDA_VISIBLE_DEVICES=7 python benchmark_batch.py \
 
 ## 10. 精度评级
 
-评级完全由配置文件驱动：等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组、达标比例门槛都在 policy 里定义，改标准/加等级不需要改代码。默认 [accuracy_policy.json](accuracy_policy.json) 为飞书 wiki「算子计算准确性分级标准」（S/A/B/C/F）；[accuracy_policy_docx.json](accuracy_policy_docx.json) 为智源「编译器与算子库 v6」pass/fail 合格制示例（单容差、fraction 1.0）。配置 schema 与加等级方法见 [ACCURACY_POLICY.md](ACCURACY_POLICY.md)。两套框架都对每个输出 Tensor 单独比较，再取最差等级。
+评级完全由配置文件驱动：等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组、达标比例门槛都在 policy 里定义，改标准/加等级不需要改代码。默认 [accuracy_policy.json](accuracy_policy.json) 为多等级分级制（S/A/B/C/F）；[accuracy_policy_passfail.json](accuracy_policy_passfail.json) 为单容差合格制（pass/fail、fraction 1.0）示例。配置 schema 与加等级方法见 [ACCURACY_POLICY.md](ACCURACY_POLICY.md)。两套框架都对每个输出 Tensor 单独比较，再取最差等级。
 
 浮点元素的基本判定为：
 
@@ -426,7 +426,7 @@ matched = absolute_error <= atol + rtol * |reference|
 - 合法全零和同位置同符号 Inf 不自动判 fatal；
 - 目标低精度下的 FTZ 小量可按策略放宽指定等级（`ftz_apply_grades`，默认 A/B）；
 - `--transcendental-factor 2/3` 放宽 `transcendental_relax_grades` 指定的等级（默认 A/B，S 不变）；
-- 长归约算子可用 `operator_overrides[op].atol_scale` 登记归约调整系数（docx 口径，判据 `|err| <= atol*atol_scale + rtol*|ref|`）；
+- 长归约算子可用 `operator_overrides[op].atol_scale` 登记归约调整系数（判据 `|err| <= atol*atol_scale + rtol*|ref|`）；
 - 随机采样算子可返回 `needs_statistical_test`，不会伪装成普通数值评级；
 - 启用 `--with-backward` 时，整体等级取前向和梯度等级中的较差者。
 
@@ -434,7 +434,7 @@ matched = absolute_error <= atol + rtol * |reference|
 
 ### PyTorch（默认对齐口径）
 
-golden 默认按被测 dtype 对齐生成（docx v6 §2.4.1）：输入与权重先量化到被测 dtype，CPU 上转 FP64 计算参考，输出再窄化回被测 dtype。设备与参考同精度同输入，比较隔离实现误差（剔除输入量化与输出表示误差）。
+golden 默认按被测 dtype 对齐生成：输入与权重先量化到被测 dtype，CPU 上转 FP64 计算参考，输出再窄化回被测 dtype。设备与参考同精度同输入，比较隔离实现误差（剔除输入量化与输出表示误差）。
 
 ```text
 golden/<算子名>/

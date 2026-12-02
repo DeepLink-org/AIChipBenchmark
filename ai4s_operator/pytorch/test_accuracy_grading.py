@@ -62,9 +62,9 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(is_pass(policy, None, "B"))
 
 
-class DocxPolicyTests(unittest.TestCase):
+class PassFailPolicyTests(unittest.TestCase):
     def setUp(self):
-        self.policy = json.loads((HERE.parent / "accuracy_policy_docx.json").read_text())
+        self.policy = json.loads((HERE.parent / "accuracy_policy_passfail.json").read_text())
 
     def test_pass_fail_ladder(self):
         cfg = grade_cfg(self.policy)
@@ -76,10 +76,10 @@ class DocxPolicyTests(unittest.TestCase):
         self.assertFalse(is_pass(self.policy, "fail"))
 
     @unittest.skipIf(torch is None, "PyTorch is not installed in this interpreter")
-    def test_single_outlier_fails_under_docx(self):
+    def test_single_outlier_fails_under_passfail(self):
         ref = torch.ones(1000, dtype=torch.float64)
         act = ref.clone()
-        act[0] = 10  # 0.1% outlier: wiki allows (S), docx fraction 1.0 rejects
+        act[0] = 10  # 0.1% outlier: multi-grade allows (S), pass/fail fraction 1.0 rejects
         self.assertEqual(compare_tensor(act, ref, "fp32", self.policy)["accuracy_grade"], "fail")
 
 

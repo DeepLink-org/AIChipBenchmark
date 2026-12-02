@@ -1,6 +1,6 @@
 {
-  "version": "zhiyuan-compiler-operator-v6",
-  "source": "编译器与算子库 v6 §2.4/§3.2.3（逐元素全过合格制，单容差，归约调整系数）",
+  "version": "passfail-single-tolerance-v1",
+  "source": "单容差合格制（逐元素全过，fraction 1.0，可选归约调整系数）",
   "grades": {
     "order": ["pass", "fail"],
     "tolerance_grades": ["pass"],
@@ -23,9 +23,9 @@
   "ftz_absolute_error_limit": 0,
   "ftz_apply_grades": [],
   "transcendental_relax_grades": [],
-  "unexpected_nonfinite_policy": "any_mismatch_is_F",
+  "unexpected_nonfinite_policy": "any_mismatch_is_fatal",
   "operator_overrides": {
-    "_comment": "docx 归约调整系数：对长归约算子设 atol_scale（|err| <= atol*atol_scale + rtol*|ref|），按算子归约规模登记",
+    "_comment": "归约调整系数：对长归约算子设 atol_scale（|err| <= atol*atol_scale + rtol*|ref|），按算子归约规模登记",
     "NavierStokesPINNResidual": {"requires_autograd_forward": true, "atol_scale": 1.0}
   }
 }

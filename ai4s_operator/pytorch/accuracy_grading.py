@@ -3,8 +3,8 @@
 Each grade is a config entry carrying its own (atol, rtol, fraction) triple per
 dtype. Adding a grade = adding an entry to grades.order / grades.tolerance_grades
 and a thresholds[dtype][grade] = {"atol": .., "rtol": .., "fraction": ..} block.
-This expresses both the wiki S/A/B/C/F ladder and the zhiyuan docx pass/fail
-standard (single tolerance, fraction 1.0) without code changes.
+This expresses both a multi-grade S/A/B/C/F ladder and a single-tolerance
+pass/fail standard (fraction 1.0) without code changes.
 
 Threshold entries may also be the legacy [atol, rtol] pair, in which case the
 fraction falls back to required_fraction_by_side / _by_dtype / required_fraction.
@@ -16,7 +16,7 @@ import math
 from fractions import Fraction
 from pathlib import Path
 
-# Backward-compatible default grade ladder (wiki 算子计算准确性分级标准).
+# Backward-compatible default multi-grade ladder (S/A/B/C/F).
 GRADE_ORDER = {"S": 0, "A": 1, "B": 2, "C": 3, "F": 4}
 DEFAULT_GRADES = {
     "order": ["S", "A", "B", "C", "F"],
@@ -181,7 +181,7 @@ def compare_tensor(actual, reference, dtype, policy, factor=1,
     ftz = ((xf == 0) & (yf.abs() > 0) & (yf.abs() < torch.finfo(target_dtype).tiny)
            & (diff < ftz_limit)) if ftz_limit else None
     ftz_grades = set(policy.get("ftz_apply_grades") or cfg["tolerance_grades"][1:])
-    # Each grade carries its own (atol, rtol, fraction); atol_scale is the docx
+    # Each grade carries its own (atol, rtol, fraction); atol_scale is the
     # reduction-adjustment coefficient (per-op override).
     thresholds, grade_fractions, counts = {}, {}, {}
     for grade in cfg["tolerance_grades"]:

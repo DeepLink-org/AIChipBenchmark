@@ -202,7 +202,7 @@ def run_golden(args, device, policy, override):
         raise ValueError("golden destination already exists; use a new output directory")
     # Aligned by default: quantize inputs+weights to the target dtype, compute the
     # reference in CPU FP64, then narrow the output back to the target dtype so the
-    # comparison isolates implementation error (docx v6 2.4.1).
+    # comparison isolates implementation error.
     model, inputs, case, _ = prepare(args, device, torch.float64, quant_dtype=DTYPES[args.dtype])
     output, gradients = execute(model, inputs, args, override)
     for name, tensor in tensor_leaves(output).items():

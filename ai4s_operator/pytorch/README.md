@@ -387,7 +387,7 @@ python benchmark_operator.py \
 
 ## 7. 精度如何计算和分级
 
-策略配置：[accuracy_policy.json](../accuracy_policy.json)（默认 wiki S/A/B/C/F）、[accuracy_policy_docx.json](../accuracy_policy_docx.json)（智源 docx pass/fail 示例）；schema 与加等级方法见 [ACCURACY_POLICY.md](../ACCURACY_POLICY.md)；实现：[accuracy_grading.py](accuracy_grading.py)。等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组均由配置定义，加等级只需改配置。
+策略配置：[accuracy_policy.json](../accuracy_policy.json)（默认多等级 S/A/B/C/F）、[accuracy_policy_passfail.json](../accuracy_policy_passfail.json)（单容差 pass/fail 示例）；schema 与加等级方法见 [ACCURACY_POLICY.md](../ACCURACY_POLICY.md)；实现：[accuracy_grading.py](accuracy_grading.py)。等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组均由配置定义，加等级只需改配置。
 
 ```text
 absolute_error[i] = |test[i] - ref[i]|

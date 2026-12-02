@@ -1,6 +1,6 @@
 {
   "version": "operator-standard-2026-09-10-v1",
-  "source": "算子计算准确性分级标准",
+  "source": "多等级分级制（默认 S/A/B/C/F）",
   "grades": {
     "order": ["S", "A", "B", "C", "F"],
     "tolerance_grades": ["S", "A", "B"],
@@ -39,7 +39,7 @@
   "ftz_absolute_error_limit": 1e-7,
   "ftz_apply_grades": ["A", "B"],
   "transcendental_relax_grades": ["A", "B"],
-  "unexpected_nonfinite_policy": "any_mismatch_is_F",
+  "unexpected_nonfinite_policy": "any_mismatch_is_fatal",
   "operator_overrides": {
     "NavierStokesPINNResidual": {"requires_autograd_forward": true}
   }

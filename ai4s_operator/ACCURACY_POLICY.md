@@ -1,8 +1,8 @@
 # 精度分级标准配置说明（accuracy_policy.json）
 
-精度判定完全由配置文件驱动：等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组、达标比例门槛都在 policy 里定义，改标准 / 加等级不需要改代码。默认 `accuracy_policy.json` 为飞书 wiki「算子计算准确性分级标准」（S/A/B/C/F）；`accuracy_policy_docx.json` 为智源「编译器与算子库 v6」合格制（pass/fail）示例。用 `--policy <file>` 切换。
+精度判定完全由配置文件驱动：等级名称、每等级每 dtype 的 `(atol, rtol, fraction)` 三元组、达标比例门槛都在 policy 里定义，改标准 / 加等级不需要改代码。默认 `accuracy_policy.json` 为多等级分级制（S/A/B/C/F）；`accuracy_policy_passfail.json` 为单容差合格制（pass/fail）示例。用 `--policy <file>` 切换。
 
-## 参考口径（默认对齐，docx §2.4.1）
+## 参考口径（默认对齐）
 
 golden 生成默认按被测 dtype 对齐：
 
@@ -12,7 +12,7 @@ golden 生成默认按被测 dtype 对齐：
 比较：两边同网格，隔离实现误差（剔除输入量化 + 输出表示误差）
 ```
 
-每个 dtype 独立 golden（meta 带 `target_dtype`），不跨 dtype 复用。fp32 时输入量化为恒等、输出窄化可忽略，与旧 FP64 参考等价。
+每个 dtype 独立 golden（meta 带 `target_dtype`），不跨 dtype 复用。fp32 时输入量化为恒等、输出窄化可忽略，与 FP64 参考等价。
 
 ## 配置字段
 
@@ -32,7 +32,7 @@ golden 生成默认按被测 dtype 对齐：
 | ftz_absolute_error_limit | FTZ 豁免绝对误差上限（0 关闭） |
 | ftz_apply_grades | FTZ 豁免计入哪些等级（默认除最优级外） |
 | transcendental_relax_grades | --transcendental-factor 2/3 放宽哪些等级（默认除最优级外） |
-| operator_overrides[op].atol_scale | docx 归约调整系数：判据 \|err\| ≤ atol×atol_scale + rtol×\|ref\|，按算子归约规模登记 |
+| operator_overrides[op].atol_scale | 归约调整系数：判据 \|err\| ≤ atol×atol_scale + rtol×\|ref\|，按算子归约规模登记 |
 | operator_overrides[op].requires_autograd_forward | 前向需建梯度图 |
 | operator_overrides[op].comparison | statistical_required 时标 needs_statistical_test（随机类） |
 
@@ -61,9 +61,9 @@ golden 生成默认按被测 dtype 对齐：
 
 每个等级的 fraction 相互独立——可以让 S 卡 0.999、A+ 卡 0.99、B 卡 0.95，互不影响。
 
-## 兼容智源 docx 合格制
+## 单容差合格制示例
 
-`accuracy_policy_docx.json`：单等级 pass、fraction 1.0（逐元素全过）、单容差（atol 1e-4 + 每 dtype rtol），fail 即不合格。归约算子用 `operator_overrides[op].atol_scale` 登记调整系数。
+`accuracy_policy_passfail.json`：单等级 pass、fraction 1.0（逐元素全过）、单容差（atol + 每 dtype rtol），fail 即不合格。归约算子用 `operator_overrides[op].atol_scale` 登记调整系数。
 
 ## 前向 / 梯度解耦
 
