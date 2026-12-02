@@ -292,13 +292,36 @@ GROUPS = 1
 BIAS = True
 
 
-def get_inputs():
+
+PROFILES = {
+    "default-small": {'IN_CHANNELS': 32, 'OUT_CHANNELS': 32, 'H': 16, 'W': 16},
+    "source-shape": {'IN_CHANNELS': IN_CHANNELS, 'OUT_CHANNELS': OUT_CHANNELS, 'H': H, 'W': W},
+}
+DEFAULT_PROFILE = "default-small"
+
+
+def get_profile(profile_name=None):
+    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
+    try:
+        return dict(PROFILES[profile_name])
+    except KeyError as exc:
+        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
+
+
+def get_inputs(profile_name=None):
+    profile = get_profile(profile_name)
+    IN_CHANNELS = profile['IN_CHANNELS']
+    H = profile['H']
+    W = profile['W']
     torch.manual_seed(42)
     x = torch.randn(B * FACES, IN_CHANNELS, H, W)
     return [x]
 
 
-def get_init_inputs():
+def get_init_inputs(profile_name=None):
+    profile = get_profile(profile_name)
+    IN_CHANNELS = profile['IN_CHANNELS']
+    OUT_CHANNELS = profile['OUT_CHANNELS']
     return [
         IN_CHANNELS,
         OUT_CHANNELS,

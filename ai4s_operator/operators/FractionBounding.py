@@ -117,17 +117,36 @@ MIN_VAL = 0.0           # canonical fraction lower bound
 MAX_VAL = 1.0           # canonical fraction upper bound
 
 
-def get_inputs():
+
+PROFILES = {
+    "default-small": {'GRID': 2048},
+    "source-shape": {'GRID': GRID},
+}
+DEFAULT_PROFILE = "default-small"
+
+
+def get_profile(profile_name=None):
+    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
+    try:
+        return dict(PROFILES[profile_name])
+    except KeyError as exc:
+        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
+
+
+def get_inputs(profile_name=None):
     """Tensors fed into Model.forward(...). Returns a list."""
+    profile = get_profile(profile_name)
+    GRID = profile['GRID']
     torch.manual_seed(42)
     x = torch.randn(B, ENSEMBLE, GRID, VARS, dtype=torch.float32)
     return [x]
 
 
-def get_init_inputs():
+def get_init_inputs(profile_name=None):
     """Args for Model(...). Returns a list in positional order.
 
     Scalars only (KernelBench convention); Model.__init__ constructs the
     index tensors from these.
     """
+    get_profile(profile_name)
     return [VARS, DATA_INDEX_LEN, MIN_VAL, MAX_VAL]
