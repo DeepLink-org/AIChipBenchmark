@@ -11,7 +11,7 @@ import subprocess
 import sys
 import uuid
 
-from accuracy_grading import GRADE_ORDER, load_policy
+from accuracy_grading import grade_cfg, is_pass, load_policy
 from discover_operators import imports_jax
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -68,11 +68,12 @@ def select_operators(operator_dir, operator_list=None):
     return operators
 
 
-def golden_ready(directory, op, with_backward, seed):
+def golden_ready(directory, op, with_backward, seed, target_dtype="float64"):
     meta = read_json(directory / "meta.json")
     if not meta or meta.get("schema_version") != 2 or meta.get("status") != "success":
         return False
     checks = {"op": op.stem, "reference_device": "cpu", "reference_dtype": "float64",
+              "target_dtype": target_dtype,
               "with_backward": with_backward, "seed": seed,
               "source_sha256": hashlib.sha256(op.read_bytes()).hexdigest()}
     files = ["case.pt", "outputs.pt"] + (["gradients.pt"] if with_backward else [])
@@ -97,8 +98,7 @@ def accuracy_ready(path, golden, op, args, policy):
     if not accuracy_matches(path, golden, op, args, policy):
         return False
     result = read_json(path)
-    grade = result.get("accuracy_grade")
-    return grade in GRADE_ORDER and GRADE_ORDER[grade] <= GRADE_ORDER[args.accept_grade]
+    return is_pass(policy, result.get("accuracy_grade"), args.accept_grade)
 
 
 def run_child(command, output, log, mode, op, args):
@@ -163,7 +163,8 @@ def main():
     parser.add_argument("--golden-dir", type=Path,
                         help="optional external directory containing per-operator CPU FP64 golden folders")
     parser.add_argument("--with-backward", action="store_true")
-    parser.add_argument("--accept-grade", choices=["S", "A", "B"], default="B")
+    parser.add_argument("--accept-grade", default=None,
+                        help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--skip-accuracy-gate", action="store_true",
                         help="measure performance regardless of accuracy grade; a compatible golden is still required")
     parser.add_argument("--warmup", type=int, default=20)
@@ -191,10 +192,16 @@ def main():
     if not operators:
         parser.error("no non-JAX operator files found")
     policy = load_policy(args.policy)
+    cfg = grade_cfg(policy)
+    args.accept_grade = args.accept_grade or cfg["accept_grade"]
+    if args.accept_grade not in cfg["rank"]:
+        parser.error(f"--accept-grade {args.accept_grade} not in policy grades {cfg['order']}")
     scope = "forward_backward" if args.with_backward else "forward"
     root = args.output_dir / scope
     golden_root = args.golden_dir if args.golden_dir else root / "golden"
     target = f"{args.device.replace(':', '_')}/{args.dtype}"
+    golden_dtype = args.dtype
+    golden_target = DTYPES[args.dtype]
     outcomes, report_paths = [], []
     if not args.dry_run:
         root.mkdir(parents=True, exist_ok=True)
@@ -211,16 +218,16 @@ def main():
         if args.with_backward:
             common += ["--with-backward"]
         if args.mode in ("all", "golden"):
-            if not args.dry_run and golden_ready(golden, op, args.with_backward, args.seed):
+            if not args.dry_run and golden_ready(golden, op, args.with_backward, args.seed, golden_target):
                 print("  golden: reused compatible CPU FP64 reference", flush=True)
                 outcomes.append({"op": op.stem, "mode": "golden", "status": "reused", "result": str(golden)})
             else:
-                outcome = run_child(common + ["--mode", "golden", "--device", "cpu", "--dtype", "fp64"],
+                outcome = run_child(common + ["--mode", "golden", "--device", "cpu", "--dtype", golden_dtype],
                                     golden, root / "logs" / "golden" / (op.stem + ".log"), "golden", op, args)
                 outcomes.append(outcome)
         if args.mode == "golden":
             continue
-        if not args.dry_run and not golden_ready(golden, op, args.with_backward, args.seed):
+        if not args.dry_run and not golden_ready(golden, op, args.with_backward, args.seed, golden_target):
             outcomes.append({"op": op.stem, "mode": args.mode, "status": "skipped_no_valid_golden"})
             print("  skipped: no compatible CPU FP64 golden", flush=True)
             continue

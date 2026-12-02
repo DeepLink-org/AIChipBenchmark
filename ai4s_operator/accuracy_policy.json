@@ -1,15 +1,44 @@
 {
   "version": "operator-standard-2026-09-10-v1",
   "source": "算子计算准确性分级标准",
+  "grades": {
+    "order": ["S", "A", "B", "C", "F"],
+    "tolerance_grades": ["S", "A", "B"],
+    "fail_grade": "C",
+    "fatal_grade": "F",
+    "accept_grade": "B",
+    "integer_match_grade": "S",
+    "integer_mismatch_grade": "C"
+  },
   "required_fraction": 0.999,
+  "required_fraction_by_dtype": {},
+  "required_fraction_by_side": {},
   "thresholds": {
-    "fp32": {"S": [1e-8, 1e-6], "A": [1e-7, 1e-5], "B": [1e-6, 1e-4]},
-    "fp16": {"S": [1e-5, 1e-3], "A": [1e-4, 2e-3], "B": [1e-3, 1e-2]},
-    "bf16": {"S": [1e-5, 1.6e-2], "A": [1e-4, 3.2e-2], "B": [1e-3, 5e-2]},
-    "fp64": {"S": [1e-16, 1e-14], "A": [1e-14, 1e-12], "B": [1e-12, 1e-9]}
+    "fp32": {
+      "S": {"atol": 1e-8, "rtol": 1e-6, "fraction": 0.999},
+      "A": {"atol": 1e-7, "rtol": 1e-5, "fraction": 0.999},
+      "B": {"atol": 1e-6, "rtol": 1e-4, "fraction": 0.999}
+    },
+    "fp16": {
+      "S": {"atol": 1e-5, "rtol": 1e-3, "fraction": 0.999},
+      "A": {"atol": 1e-4, "rtol": 2e-3, "fraction": 0.999},
+      "B": {"atol": 1e-3, "rtol": 1e-2, "fraction": 0.999}
+    },
+    "bf16": {
+      "S": {"atol": 1e-5, "rtol": 1.6e-2, "fraction": 0.999},
+      "A": {"atol": 1e-4, "rtol": 3.2e-2, "fraction": 0.999},
+      "B": {"atol": 1e-3, "rtol": 5e-2, "fraction": 0.999}
+    },
+    "fp64": {
+      "S": {"atol": 1e-16, "rtol": 1e-14, "fraction": 0.999},
+      "A": {"atol": 1e-14, "rtol": 1e-12, "fraction": 0.999},
+      "B": {"atol": 1e-12, "rtol": 1e-9, "fraction": 0.999}
+    }
   },
   "relative_error_epsilon": {"fp32": 1e-30, "fp16": 1e-30, "bf16": 1e-30, "fp64": 1e-300},
   "ftz_absolute_error_limit": 1e-7,
+  "ftz_apply_grades": ["A", "B"],
+  "transcendental_relax_grades": ["A", "B"],
   "unexpected_nonfinite_policy": "any_mismatch_is_F",
   "operator_overrides": {
     "NavierStokesPINNResidual": {"requires_autograd_forward": true}

@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 import torch
-from accuracy_grading import GRADE_ORDER, compare_outputs, load_policy, tensor_leaves, worst_grade
+from accuracy_grading import (compare_outputs, grade_cfg, is_pass, load_policy,
+                                resolve_fraction, tensor_leaves, worst_grade)
 
 DTYPES = {"fp32": torch.float32, "fp16": torch.float16,
           "bf16": torch.bfloat16, "fp64": torch.float64, "native": None}
@@ -105,7 +106,7 @@ def torch_load(path):
         return torch.load(path, map_location="cpu")
 
 
-def prepare(args, device, dtype):
+def prepare(args, device, dtype, quant_dtype=None):
     """Replay saved initial state and input values; never regenerate golden inputs."""
     metadata = None
     if args.golden:
@@ -129,6 +130,11 @@ def prepare(args, device, dtype):
         inputs = case["inputs"]
     else:
         inputs = module.get_inputs()
+        if quant_dtype is not None:
+            # Aligned default: quantize inputs+weights to the target dtype BEFORE
+            # snapshot, so the saved case and the device run share identical data.
+            inputs = map_tree(inputs, lambda t: convert_tensor(t.detach(), device, quant_dtype))
+            model = move_model(model, device, quant_dtype)
         # Snapshot BEFORE forward: original inputs may be modified in place.
         case = {"inputs": cpu_copy(inputs), "state_dict": cpu_copy(model.state_dict()),
                 "plain_state": plain_state(model)}
@@ -186,13 +192,18 @@ def run_smoke(args, device, policy, override):
 
 
 def run_golden(args, device, policy, override):
-    if device.type != "cpu" or args.dtype != "fp64":
-        raise ValueError("standard golden requires --device cpu --dtype fp64; no silent fallback")
+    if device.type != "cpu":
+        raise ValueError("golden requires --device cpu; no silent fallback")
+    if args.dtype not in ("fp32", "fp16", "bf16", "fp64"):
+        raise ValueError("golden requires an explicit target dtype (fp32/fp16/bf16/fp64)")
     if args.golden:
         raise ValueError("golden generation does not take --golden")
     if (args.output / "meta.json").exists():
         raise ValueError("golden destination already exists; use a new output directory")
-    model, inputs, case, _ = prepare(args, device, torch.float64)
+    # Aligned by default: quantize inputs+weights to the target dtype, compute the
+    # reference in CPU FP64, then narrow the output back to the target dtype so the
+    # comparison isolates implementation error (docx v6 2.4.1).
+    model, inputs, case, _ = prepare(args, device, torch.float64, quant_dtype=DTYPES[args.dtype])
     output, gradients = execute(model, inputs, args, override)
     for name, tensor in tensor_leaves(output).items():
         if (tensor.is_floating_point() or tensor.is_complex()) and torch.isnan(tensor).any():
@@ -202,6 +213,10 @@ def run_golden(args, device, policy, override):
                 or (t.is_complex() and t.dtype != torch.complex128)}
     if narrowed:
         raise ValueError(f"CPU reference returned narrowed outputs; a per-operator FP64 adapter is required: {narrowed}")
+    tgt = DTYPES[args.dtype]
+    output = map_tree(output, lambda t: convert_tensor(t, device, tgt))
+    if gradients is not None:
+        gradients = map_tree(gradients, lambda t: convert_tensor(t, device, tgt))
     args.output.mkdir(parents=True, exist_ok=True)
     torch.save(case, args.output / "case.pt")
     torch.save(cpu_copy(output), args.output / "outputs.pt")
@@ -210,6 +225,7 @@ def run_golden(args, device, policy, override):
     metadata = {**base_result(args, device, policy), "status": "success", "seed": args.seed,
                 "source_sha256": file_hash(args.file), "case_sha256": file_hash(args.output / "case.pt"),
                 "reference_device": "cpu", "reference_dtype": "float64",
+                "target_dtype": NAMES[args.dtype], "aligned": True,
                 "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()},
                 "comparison": override.get("comparison", "elementwise"),
                 "requires_autograd_forward": override.get("requires_autograd_forward", False)}
@@ -227,24 +243,29 @@ def run_validate(args, device, policy, override):
     model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
     if metadata["reference_device"] != "cpu" or metadata["reference_dtype"] != "float64":
         raise ValueError("reference must be generated on CPU with FP64")
+    if metadata.get("target_dtype") not in (None, NAMES[args.dtype]):
+        raise ValueError(f"golden target_dtype {metadata.get('target_dtype')} != {NAMES[args.dtype]}")
     if args.with_backward and not metadata.get("with_backward"):
         raise ValueError("generate golden with --with-backward before comparing gradients")
     output, gradients = execute(model, inputs, args, override)
+    atol_scale = override.get("atol_scale", 1.0)
     evaluation = compare_outputs(output, torch_load(args.golden / "outputs.pt"), args.dtype,
-                                 policy, args.transcendental_factor)
+                                 policy, args.transcendental_factor, side="forward", atol_scale=atol_scale)
     result = {**base_result(args, device, policy), **evaluation, "status": "success",
               "case_id": metadata["case_id"], "reference_device": "cpu", "reference_dtype": "float64",
-              "required_fraction": policy["required_fraction"],
+              "required_fraction": resolve_fraction(policy, args.dtype, "forward"),
               "transcendental_factor": args.transcendental_factor,
               "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()}}
     if args.with_backward:
         expected_grads = torch_load(args.golden / "gradients.pt")
-        gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy, args.transcendental_factor)
+        gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy,
+                                          args.transcendental_factor, side="gradient", atol_scale=atol_scale)
         result["gradient_evaluation"] = gradient_result
         result["forward_grade"] = result["accuracy_grade"]
-        result["accuracy_grade"] = worst_grade([result["accuracy_grade"], gradient_result["accuracy_grade"]])
+        result["accuracy_grade"] = worst_grade([result["accuracy_grade"], gradient_result["accuracy_grade"]],
+                                               grade_cfg(policy))
     grade = result["accuracy_grade"]
-    result["passed"] = grade is not None and GRADE_ORDER[grade] <= GRADE_ORDER[args.accept_grade]
+    result["passed"] = is_pass(policy, grade, args.accept_grade)
     result["accept_grade"] = args.accept_grade
     if grade is None:
         result["status"] = "not_evaluated"
@@ -338,7 +359,8 @@ def main():
     parser.add_argument("--golden", type=Path)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path)
-    parser.add_argument("--accept-grade", choices=["S", "A", "B"], default="B")
+    parser.add_argument("--accept-grade", default=None,
+                        help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
@@ -360,6 +382,10 @@ def main():
                            ("cuda" if torch.cuda.is_available() else "cpu"))
                           if args.device == "auto" else args.device)
     policy = load_policy(args.policy)
+    cfg = grade_cfg(policy)
+    args.accept_grade = args.accept_grade or cfg["accept_grade"]
+    if args.accept_grade not in cfg["rank"]:
+        parser.error(f"--accept-grade {args.accept_grade} not in policy grades {cfg['order']}")
     override = policy.get("operator_overrides", {}).get(args.file.stem, {})
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
