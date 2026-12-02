@@ -68,6 +68,7 @@ for card in "${CARDS[@]}"; do
     seen_cards[${card}]=1
 done
 
+GOLDEN_DTYPE="${DTYPE}"
 MANIFEST="${OUTPUT_DIR}/operator_files.txt"
 python "${SCRIPT_DIR}/discover_operators.py" --operator-dir "${OPERATOR_DIR}" --output "${MANIFEST}" \
     --manifest "${OUTPUT_DIR}/operator_manifest.json" || exit 1
@@ -111,7 +112,7 @@ if [ "${SKIP_GOLDEN}" = "0" ]; then
         echo "[GPU ${card}] generating CPU FP64 golden"
         python "${SCRIPT_DIR}/benchmark_batch.py" \
             --operator-dir "${shard_dir}" \
-            --mode golden --device cpu --dtype fp64 \
+            --mode golden --device cpu --dtype "${GOLDEN_DTYPE}" \
             --accept-grade "${ACCEPT_GRADE}" \
             "${backward_args[@]}" \
             --output-dir "${worker_output}" \

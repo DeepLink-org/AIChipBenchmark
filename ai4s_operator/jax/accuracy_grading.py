@@ -27,8 +27,12 @@ def worst_grade(grades):
 def effective_thresholds(policy, dtype, transcendental_factor=1):
     if transcendental_factor not in (1, 2, 3):
         raise ValueError("transcendental_factor must be 1, 2, or 3")
-    return {g: [v * (1 if g == "S" else transcendental_factor) for v in pair]
-            for g, pair in policy["thresholds"][dtype].items()}
+    # Threshold entries may be {atol, rtol, fraction} dicts (shared policy) or
+    # legacy [atol, rtol] pairs; JAX uses the global required_fraction gate.
+    def pair(raw):
+        return [raw["atol"], raw["rtol"]] if isinstance(raw, dict) else list(raw)
+    return {g: [v * (1 if g == "S" else transcendental_factor) for v in pair(raw)]
+            for g, raw in policy["thresholds"][dtype].items()}
 
 
 def tensor_leaves(value, path="output"):

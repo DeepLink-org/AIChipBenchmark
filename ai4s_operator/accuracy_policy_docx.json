@@ -1,0 +1,31 @@
+{
+  "version": "zhiyuan-compiler-operator-v6",
+  "source": "编译器与算子库 v6 §2.4/§3.2.3（逐元素全过合格制，单容差，归约调整系数）",
+  "grades": {
+    "order": ["pass", "fail"],
+    "tolerance_grades": ["pass"],
+    "fail_grade": "fail",
+    "fatal_grade": "fail",
+    "accept_grade": "pass",
+    "integer_match_grade": "pass",
+    "integer_mismatch_grade": "fail"
+  },
+  "required_fraction": 1.0,
+  "required_fraction_by_dtype": {},
+  "required_fraction_by_side": {},
+  "thresholds": {
+    "fp32": {"pass": {"atol": 1e-4, "rtol": 1.3e-6, "fraction": 1.0}},
+    "fp16": {"pass": {"atol": 1e-4, "rtol": 1e-3, "fraction": 1.0}},
+    "bf16": {"pass": {"atol": 1e-4, "rtol": 1.6e-2, "fraction": 1.0}},
+    "fp64": {"pass": {"atol": 1e-4, "rtol": 1e-7, "fraction": 1.0}}
+  },
+  "relative_error_epsilon": {"fp32": 1e-30, "fp16": 1e-30, "bf16": 1e-30, "fp64": 1e-300},
+  "ftz_absolute_error_limit": 0,
+  "ftz_apply_grades": [],
+  "transcendental_relax_grades": [],
+  "unexpected_nonfinite_policy": "any_mismatch_is_F",
+  "operator_overrides": {
+    "_comment": "docx 归约调整系数：对长归约算子设 atol_scale（|err| <= atol*atol_scale + rtol*|ref|），按算子归约规模登记",
+    "NavierStokesPINNResidual": {"requires_autograd_forward": true, "atol_scale": 1.0}
+  }
+}
