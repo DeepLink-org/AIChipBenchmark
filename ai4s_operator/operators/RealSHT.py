@@ -243,11 +243,36 @@ NORM = "ortho"
 CSPHASE = True
 
 
-def get_inputs():
+
+PROFILES = {
+    "default-small": {'CHANNELS': 16, 'NLAT': 32, 'NLON': 64, 'LMAX': 32, 'MMAX': 32},
+    "source-shape": {'CHANNELS': CHANNELS, 'NLAT': NLAT, 'NLON': NLON, 'LMAX': LMAX, 'MMAX': MMAX},
+}
+DEFAULT_PROFILE = "default-small"
+
+
+def get_profile(profile_name=None):
+    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
+    try:
+        return dict(PROFILES[profile_name])
+    except KeyError as exc:
+        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
+
+
+def get_inputs(profile_name=None):
+    profile = get_profile(profile_name)
+    CHANNELS = profile['CHANNELS']
+    NLAT = profile['NLAT']
+    NLON = profile['NLON']
     torch.manual_seed(42)
     x = torch.randn(B, CHANNELS, NLAT, NLON, dtype=torch.float32)
     return [x]
 
 
-def get_init_inputs():
+def get_init_inputs(profile_name=None):
+    profile = get_profile(profile_name)
+    NLAT = profile['NLAT']
+    NLON = profile['NLON']
+    LMAX = profile['LMAX']
+    MMAX = profile['MMAX']
     return [NLAT, NLON, LMAX, MMAX, GRID, NORM, CSPHASE]
