@@ -106,28 +106,7 @@ N_GRID_NODES = 1038240
 N_MESH2GRID_EDGES = 3114720
 
 
-
-PROFILES = {
-    "default-small": {'LATENT': 32, 'HIDDEN': 32, 'N_GRID_NODES': 2048, 'N_MESH_NODES': 162, 'N_MESH2GRID_EDGES': 6144},
-    "source-shape": {'LATENT': LATENT, 'HIDDEN': HIDDEN, 'N_GRID_NODES': N_GRID_NODES, 'N_MESH_NODES': N_MESH_NODES, 'N_MESH2GRID_EDGES': N_MESH2GRID_EDGES},
-}
-DEFAULT_PROFILE = "default-small"
-
-
-def get_profile(profile_name=None):
-    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
-    try:
-        return dict(PROFILES[profile_name])
-    except KeyError as exc:
-        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
-
-
-def get_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    LATENT = profile['LATENT']
-    N_GRID_NODES = profile['N_GRID_NODES']
-    N_MESH_NODES = profile['N_MESH_NODES']
-    N_MESH2GRID_EDGES = profile['N_MESH2GRID_EDGES']
+def get_inputs():
     key = jax.random.PRNGKey(42)
     k1, k2, k3, k4, k5 = jax.random.split(key, 5)
     mesh_latent = jax.random.normal(k1, (N_MESH_NODES, LATENT))
@@ -140,10 +119,7 @@ def get_inputs(profile_name=None):
     return [mesh_latent, grid_latent, edge_feat, senders, receivers]
 
 
-def get_init_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    LATENT = profile['LATENT']
-    HIDDEN = profile['HIDDEN']
+def get_init_inputs():
     return [LATENT, HIDDEN]
 
 

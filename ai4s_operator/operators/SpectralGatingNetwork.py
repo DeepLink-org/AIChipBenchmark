@@ -77,34 +77,11 @@ DIM = 1280
 N = H * H
 
 
-
-PROFILES = {
-    "default-small": {'H': 32, 'W': 17, 'DIM': 64, 'N': 1024},
-    "source-shape": {'H': H, 'W': W, 'DIM': DIM, 'N': N},
-}
-DEFAULT_PROFILE = "default-small"
-
-
-def get_profile(profile_name=None):
-    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
-    try:
-        return dict(PROFILES[profile_name])
-    except KeyError as exc:
-        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
-
-
-def get_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    DIM = profile['DIM']
-    N = profile['N']
+def get_inputs():
     torch.manual_seed(42)
     x = torch.randn(B, N, DIM)
     return [x]
 
 
-def get_init_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    H = profile['H']
-    W = profile['W']
-    DIM = profile['DIM']
+def get_init_inputs():
     return [DIM, H, W]

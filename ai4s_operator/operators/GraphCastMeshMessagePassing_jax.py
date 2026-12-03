@@ -141,27 +141,7 @@ N_NODES = 40962     # icosahedral mesh_size=6: 10*4^6 + 2
 N_EDGES = 327660    # multi-mesh directed edges (derived/approx; confirm by building mesh)
 
 
-
-PROFILES = {
-    "default-small": {'LATENT': 32, 'HIDDEN': 32, 'N_NODES': 162, 'N_EDGES': 960},
-    "source-shape": {'LATENT': LATENT, 'HIDDEN': HIDDEN, 'N_NODES': N_NODES, 'N_EDGES': N_EDGES},
-}
-DEFAULT_PROFILE = "default-small"
-
-
-def get_profile(profile_name=None):
-    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
-    try:
-        return dict(PROFILES[profile_name])
-    except KeyError as exc:
-        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
-
-
-def get_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    LATENT = profile['LATENT']
-    N_NODES = profile['N_NODES']
-    N_EDGES = profile['N_EDGES']
+def get_inputs():
     key = jax.random.PRNGKey(42)
     k1, k2, k3, k4 = jax.random.split(key, 4)
     node_feat = jax.random.normal(k1, (N_NODES, LATENT))
@@ -171,10 +151,7 @@ def get_inputs(profile_name=None):
     return [node_feat, edge_feat, senders, receivers]
 
 
-def get_init_inputs(profile_name=None):
-    profile = get_profile(profile_name)
-    LATENT = profile['LATENT']
-    HIDDEN = profile['HIDDEN']
+def get_init_inputs():
     return [LATENT, HIDDEN]
 
 

@@ -4,9 +4,9 @@
 
 ## 1. 项目用途
 
-本仓库用于对 AI for Science（AI4S）算子进行统一的可执行性、数值精度和性能测试。当前包含 312 个算子源文件：
+本仓库用于对 AI for Science（AI4S）算子进行统一的可执行性、数值精度和性能测试。当前包含 97 个算子源文件。
 
-- 307 个 PyTorch 算子；
+- 92 个 PyTorch 算子；
 - 5 个 JAX 算子。
 
 两套测试遵循同一条主线：
@@ -31,9 +31,7 @@ ai4s_operator_tests_update/
 ├── accuracy_policy.json              # 默认评级策略（多等级 S/A/B/C/F，配置驱动；PyTorch/JAX 共用）
 ├── accuracy_policy_passfail.json     # 单容差 pass/fail 合格制示例
 ├── ACCURACY_POLICY.md                # 评级配置 schema 与加等级说明
-├── metadata/
-│   └── operator_index.csv            # 算子领域、来源与校验信息索引表
-├── operators/                        # 312 个算子源文件（平铺存放）
+├── operators/                        # 97 个算子源文件
 ├── pytorch/
 │   ├── benchmark_operator.py         # PyTorch 单算子入口
 │   ├── benchmark_batch.py            # PyTorch 批量入口
@@ -42,9 +40,8 @@ ai4s_operator_tests_update/
 │   ├── accuracy_grading.py           # PyTorch 精度评级
 │   ├── run_smoke_tests.sh            # PyTorch Smoke
 │   ├── run_multi_gpu_batch.sh        # PyTorch 多 GPU 分片
-│   ├── operator_files.txt            # 全量 PyTorch 清单（可作为 --operator-list 输入）
+│   ├── operator_files.txt            # PyTorch 算子清单，可作为 --operator-list 输入
 │   ├── operator_manifest.json        # 发现结果及文件数量
-│   ├── lists/                        # 按批次/来源拆分的子集清单（core_v1/ai4s_200/kernelswift/fft）
 │   └── test_*.py                     # 工具自检
 └── jax/
     ├── benchmark_operator.py         # JAX 单算子入口

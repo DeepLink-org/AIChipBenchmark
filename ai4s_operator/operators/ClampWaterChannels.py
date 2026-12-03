@@ -140,32 +140,12 @@ W = 1440                # longitude (img_shape_y)
 WATER_CHANNELS = [6] + list(range(59, 72))   # 14 indices: tcwv + q50..q1000
 
 
-
-PROFILES = {
-    "default-small": {'H': 73, 'W': 144},
-    "source-shape": {'H': H, 'W': W},
-}
-DEFAULT_PROFILE = "default-small"
-
-
-def get_profile(profile_name=None):
-    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
-    try:
-        return dict(PROFILES[profile_name])
-    except KeyError as exc:
-        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
-
-
-def get_inputs(profile_name=None):
+def get_inputs():
     """Return inputs matching the FCN3 decoder output entering clamp_water_channels."""
-    profile = get_profile(profile_name)
-    H = profile['H']
-    W = profile['W']
     torch.manual_seed(42)
     x = torch.randn(B, C, H, W)
     return [x]
 
 
-def get_init_inputs(profile_name=None):
-    get_profile(profile_name)
+def get_init_inputs():
     return [C, WATER_CHANNELS, True]

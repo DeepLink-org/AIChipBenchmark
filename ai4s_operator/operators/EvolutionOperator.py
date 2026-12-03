@@ -133,31 +133,12 @@ H = 512          # config.image_height default 512
 W = 512          # config.image_width default 512
 
 
-
-PROFILES = {
-    "default-small": {'H': 128, 'W': 128},
-    "source-shape": {'H': H, 'W': W},
-}
-DEFAULT_PROFILE = "default-small"
-
-
-def get_profile(profile_name=None):
-    profile_name = DEFAULT_PROFILE if profile_name is None else profile_name
-    try:
-        return dict(PROFILES[profile_name])
-    except KeyError as exc:
-        raise ValueError(f"unknown profile {profile_name!r}; choose from {tuple(PROFILES)}") from exc
-
-
-def get_inputs(profile_name=None):
+def get_inputs():
     """Tensors passed to Model.forward(...). Returns a list.
     x: a radar frame [B,1,H,W] float32 (~[0,128] dBZ-like; values irrelevant to
        the op, use randn). motion_field: [B,2,H,W] small-magnitude flow.
     intensity_field: [B,1,H,W] residual.
     """
-    profile = get_profile(profile_name)
-    H = profile['H']
-    W = profile['W']
     torch.manual_seed(42)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     x = torch.rand(B, 1, H, W, device=device, dtype=torch.float32) * 128.0
@@ -167,11 +148,8 @@ def get_inputs(profile_name=None):
     return [x, motion_field, intensity_field]
 
 
-def get_init_inputs(profile_name=None):
+def get_init_inputs():
     """Positional args for Model.__init__ (order matches signature)."""
-    profile = get_profile(profile_name)
-    H = profile['H']
-    W = profile['W']
     return [B, H, W]
 
 
