@@ -11,6 +11,21 @@ from benchmark_batch import accuracy_ready, read_json, run_child, select_operato
 
 
 class BatchTests(unittest.TestCase):
+    def test_unsupported_graph_status_survives_child_error(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(dry_run=False, timeout=None, dtype="fp32", device="cuda")
+            def child(command, **kwargs):
+                write_json(Path(command[-1]), {"status": "unsupported_cuda_graph", "error": "host scalar",
+                                              "requested_execution_mode": "cuda_graph", "execution_mode": None})
+                return SimpleNamespace(returncode=1)
+            with patch("benchmark_batch.subprocess.run", side_effect=child):
+                with redirect_stdout(io.StringIO()):
+                    outcome = run_child(["python", "dummy.py"], root / "perf.json", root / "run.log",
+                                        "performance", Path("Example.py"), args)
+            self.assertEqual(outcome["status"], "unsupported_cuda_graph")
+            self.assertEqual(read_json(root / "perf.json")["requested_execution_mode"], "cuda_graph")
+
     def test_operator_list_preserves_order_and_accepts_stems(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -125,10 +125,15 @@ def run_child(command, output, log, mode, op, args):
     missing_payload = not isinstance(result, dict)
     # A killed process or missing PyTorch may not have produced its own error JSON.
     if not isinstance(result, dict) or (code not in (0, 2, 3)):
+        payload = result if isinstance(result, dict) else {}
         result = {"op": op.stem, "operator": op.stem, "mode": mode,
                   "dtype": "float64" if mode == "golden" else DTYPES[args.dtype],
                   "device": "cpu" if mode == "golden" else args.device,
-                  "status": "error", "accuracy_grade": None, "metrics": {}, "exec_eff": None,
+                  "status": "unsupported_cuda_graph" if payload.get("status") == "unsupported_cuda_graph" else "error",
+                  "execution_mode": payload.get("execution_mode"),
+                  "requested_execution_mode": payload.get("requested_execution_mode"),
+                  "error_type": payload.get("error_type"),
+                  "accuracy_grade": None, "metrics": {}, "exec_eff": None,
                   "error": reason or (result.get("error") if isinstance(result, dict) else None)
                   or f"child exited with code {code}; see {log}"}
     if mode != "golden":
@@ -144,10 +149,12 @@ def run_child(command, output, log, mode, op, args):
         status = "below_accept_grade"
     elif code != 0 and status == "success":
         status = "error"
-    print(f"  {mode}: {status}", flush=True)
+    execution = result.get("execution_mode") if mode == "performance" else None
+    print(f"  {mode}: {status}" + (f" ({execution})" if execution else ""), flush=True)
     return {"op": op.stem, "mode": mode, "status": status, "exit_code": code,
             "accuracy_grade": result.get("accuracy_grade"), "log": str(log),
-            "result": str(output), "error": result.get("error")}
+            "result": str(output), "error": result.get("error"),
+            "execution_mode": execution, "fallback_reason": result.get("fallback_reason")}
 
 
 def main():
@@ -169,6 +176,9 @@ def main():
                         help="measure performance regardless of accuracy grade; a compatible golden is still required")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
+                        help="GPU performance mode; golden/validate are unchanged, CPU uses eager")
+    parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
@@ -202,6 +212,10 @@ def main():
     target = f"{args.device.replace(':', '_')}/{args.dtype}"
     golden_dtype = args.dtype
     golden_target = DTYPES[args.dtype]
+    # Namespace by REQUESTED mode. Explicit fallback records its actual mode in
+    # JSON/CSV; it must never be mistaken for a graph replay measurement.
+    execution = "eager" if args.device == "cpu" else args.execution_mode
+    perf_target = f"{target}/{execution}"
     outcomes, report_paths = [], []
     if not args.dry_run:
         root.mkdir(parents=True, exist_ok=True)
@@ -212,7 +226,7 @@ def main():
         print(f"[{index}/{len(operators)}] {op.stem}", flush=True)
         golden = golden_root / op.stem
         accuracy = root / "accuracy" / target / (op.stem + ".json")
-        performance = root / "perf" / target / (op.stem + ".json")
+        performance = root / "perf" / perf_target / (op.stem + ".json")
         common = [sys.executable, str(SCRIPT_DIR / "benchmark_operator.py"), "--file", str(op),
                   "--policy", str(args.policy), "--seed", str(args.seed)]
         if args.with_backward:
@@ -248,17 +262,20 @@ def main():
         if args.mode == "performance" and not args.dry_run and accuracy_matches(accuracy, golden, op, args, policy):
             report_paths.append(accuracy)
         outcomes.append(run_child(target_args + ["--mode", "performance", "--warmup", str(args.warmup),
-                                                 "--iterations", str(args.iterations)],
-                                  performance, root / "logs" / "perf" / target / (op.stem + ".log"),
+                                                 "--iterations", str(args.iterations),
+                                                 "--execution-mode", args.execution_mode,
+                                                 "--graph-fallback", args.graph_fallback],
+                                  performance, root / "logs" / "perf" / perf_target / (op.stem + ".log"),
                                   "performance", op, args))
         if not args.dry_run:
             report_paths.append(performance)
     if args.dry_run:
         return 0
-    summary_dir = root / "reports" / target
+    summary_dir = root / "reports" / (perf_target if args.mode in ("all", "performance") else target)
     write_json(summary_dir / (args.mode + ".summary.json"),
                {"mode": args.mode, "operator_count": len(operators), "skip_accuracy_gate": args.skip_accuracy_gate,
                 "accept_grade": args.accept_grade,
+                "requested_execution_mode": args.execution_mode, "graph_fallback": args.graph_fallback,
                 "operator_list": str(args.operator_list) if args.operator_list else None,
                 "golden_dir": str(golden_root),
                 "stage_status_counts": dict(Counter(row["status"] for row in outcomes)), "outcomes": outcomes})

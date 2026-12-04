@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,7 @@ from pathlib import Path
 import torch
 from accuracy_grading import (compare_outputs, grade_cfg, is_pass, load_policy,
                                 resolve_fraction, tensor_leaves, worst_grade)
+from cuda_graph_runner import GraphExecution, GraphUnsupported
 
 DTYPES = {"fp32": torch.float32, "fp16": torch.float16,
           "bf16": torch.bfloat16, "fp64": torch.float64, "native": None}
@@ -277,7 +279,7 @@ def synchronize(device):
         torch.cuda.synchronize(device)
 
 
-def run_performance(args, device, policy, override):
+def _run_eager_performance(args, device, policy, override):
     model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
     grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
     samples, wall_samples = [], []
@@ -313,23 +315,107 @@ def run_performance(args, device, policy, override):
             samples.append(elapsed_us)
             wall_samples.append(wall_us)
         del output, arguments, leaves
+    return performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, "eager")
+
+
+def performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, execution_mode):
     ordered = sorted(samples)
+    mean_us = statistics.mean(samples)
+    std_us = statistics.stdev(samples) if len(samples) > 1 else 0.0
     result = {**base_result(args, device, policy), "status": "success",
               "case_id": metadata["case_id"] if metadata else None,
               "seed": metadata["seed"] if metadata else args.seed,
               "warmup": args.warmup, "iterations": args.iterations,
               "grad_enabled": grad_enabled,
+              "execution_mode": execution_mode,
               "timing_method": "cuda_event" if device.type == "cuda" else "cpu_perf_counter",
-              "timing_scope": "Model.forward+backward" if args.with_backward else "Model.forward",
+              "timing_scope": ("Model.forward+backward" if args.with_backward else "Model.forward")
+                              + (".graph_replay" if execution_mode == "cuda_graph" else ""),
+              "samples": {"device_elapsed_us": samples, "wall_us": wall_samples},
               "metrics": {"kernel_time_us": statistics.median(samples),
-                          "mean_time_us": statistics.mean(samples),
+                          "device_elapsed_median_us": statistics.median(samples),
+                          "mean_time_us": mean_us,
+                          "std_time_us": std_us,
+                          "cv_pct": std_us / mean_us * 100 if mean_us else None,
                           "p95_time_us": ordered[max(0, math.ceil(len(samples) * 0.95) - 1)],
-                          "wall_time_us": statistics.median(wall_samples)}}
+                          "wall_time_us": statistics.median(wall_samples),
+                          "wall_mean_time_us": statistics.mean(wall_samples)}}
     if device.type == "cuda":
         result["metrics"]["peak_memory_mib"] = torch.cuda.max_memory_allocated(device) / 1024**2
+    return result
+
+
+def _run_graph_performance(args, device, policy, override):
+    if override.get("comparison") == "statistical_required":
+        raise GraphUnsupported("statistical/random operators require a graph-specific adapter")
+    model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
+    try:
+        graph = GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves)
+    except (GraphUnsupported, torch.cuda.OutOfMemoryError):
+        raise
+    except RuntimeError as exc:
+        raise GraphUnsupported(f"CUDA graph setup failed: {exc}") from exc
+    samples, wall_samples = [], []
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    with torch.cuda.device(device), torch.cuda.stream(graph.stream):
+        for iteration in range(args.warmup + args.iterations):
+            graph.reset()
+            synchronize(device)
+            if iteration == args.warmup:
+                torch.cuda.reset_peak_memory_stats(device)
+            wall_start = time.perf_counter()
+            start.record(graph.stream)
+            graph.replay()
+            end.record(graph.stream)
+            synchronize(device)
+            wall_us = (time.perf_counter() - wall_start) * 1e6
+            if iteration >= args.warmup:
+                samples.append(start.elapsed_time(end) * 1000)
+                wall_samples.append(wall_us)
+    result = performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, "cuda_graph")
+    result["graph_check"] = graph.check
+    result["graph_capture_time_ms"] = graph.capture_time_ms
+    result["graph_setup_time_ms"] = graph.setup_time_ms
+    result["graph_preparation_warmup"] = 3
+    return result
+
+
+def run_performance(args, device, policy, override):
+    requested = args.execution_mode
+    # CUDA device contexts select the correct GPU for capture and autograd.
+    if device.type == "cuda":
+        with torch.cuda.device(device):
+            return _dispatch_performance(args, device, policy, override, requested)
+    return _dispatch_performance(args, device, policy, override, requested)
+
+
+def _dispatch_performance(args, device, policy, override, requested):
+    fallback_reason = None
+    if requested == "cuda_graph" and device.type == "cuda":
+        try:
+            result = _run_graph_performance(args, device, policy, override)
+        except GraphUnsupported as exc:
+            if args.graph_fallback != "eager":
+                raise
+            fallback_reason = str(exc)
+    else:
+        result = _run_eager_performance(args, device, policy, override)
+    if fallback_reason:
+        # Leave the except block before allocating another model: exception
+        # tracebacks otherwise retain the failed capture's tensors and pool.
+        gc.collect()
+        synchronize(device)
+        result = _run_eager_performance(args, device, policy, override)
+    result["requested_execution_mode"] = requested
+    result["graph_fallback"] = args.graph_fallback
+    if fallback_reason:
+        result["fallback_reason"] = fallback_reason
     if args.baseline_result:
         baseline = json.loads(args.baseline_result.read_text())
-        for key in ("op", "dtype", "case_id", "with_backward", "timing_method", "timing_scope", "grad_enabled"):
+        # Legacy performance files did not have execution_mode and were eager.
+        baseline.setdefault("execution_mode", "eager")
+        for key in ("op", "dtype", "case_id", "with_backward", "timing_method", "timing_scope", "grad_enabled", "execution_mode"):
             if baseline.get(key) != result.get(key):
                 raise ValueError(f"performance baseline mismatch: {key}")
         if baseline.get("status") != "success" or not result["case_id"]:
@@ -364,6 +450,10 @@ def main():
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
+                        help="GPU performance execution (default: cuda_graph); CPU always uses eager")
+    parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error",
+                        help="explicit opt-in to eager fallback if graph setup/check is unsupported")
     parser.add_argument("--with-backward", action="store_true")
     parser.add_argument("--baseline-result", type=Path)
     # Fail explicitly instead of silently treating legacy tolerances as standard grades.
@@ -403,8 +493,12 @@ def main():
         elif result.get("passed") is False:
             exit_code = 2
     except Exception as exc:
-        result = {**base_result(args, device, policy), "status": "error",
+        result = {**base_result(args, device, policy),
+                  "status": "unsupported_cuda_graph" if isinstance(exc, GraphUnsupported) else "error",
                   "error_type": type(exc).__name__, "error": str(exc)}
+        if args.mode == "performance":
+            result.update(requested_execution_mode=args.execution_mode, graph_fallback=args.graph_fallback,
+                          execution_mode=None)
         exit_code = 1
     if args.mode != "golden":
         write_json(args.output, result)

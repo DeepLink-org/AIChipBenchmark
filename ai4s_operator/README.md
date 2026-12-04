@@ -1,5 +1,10 @@
 # AI4S 算子测试完整说明
 
+> PyTorch GPU 性能阶段现默认 CUDA Graph，可用 `--execution-mode eager` 保留原计时。
+> golden/validate 仍保持原流程，JAX 不受此开关影响。Graph 不支持时默认明确报错；
+> 只有 `--graph-fallback eager` 才允许显式回退。批量性能及 all/performance 报告路径
+> 新增执行模式层级，详见 [PyTorch 指南](pytorch/README.md) 的“性能执行方式”一节。
+
 本文档说明 `ai4s_operator_tests_update` 的目录结构、算子接口、PyTorch/JAX 测试流程、精度评级、性能计时、结果文件、算子清单选择、多 GPU 运行方式和常见故障。
 
 ## 1. 项目用途
