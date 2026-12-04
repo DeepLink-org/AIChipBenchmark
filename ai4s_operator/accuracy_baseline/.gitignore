@@ -1,0 +1,7 @@
+# Canonical CPU golden tensors are large binary resource assets, not git source.
+# The manifest.json (checksums + provenance) is tracked; the .pt data lives in
+# shared/resource storage and is mounted via the skill's AI4S_GOLDEN_BASELINE.
+*.pt
+fp32/
+fp16/
+bf16/

@@ -1,0 +1,931 @@
+{
+ "schema_version": "1.0",
+ "reference": "CPU FP64 canonical golden",
+ "reference_cpu": "x86-64 (H200 host vllmnew)",
+ "torch_version": "2.7.1+cu128",
+ "dtype": "fp32",
+ "scope": "forward_backward",
+ "operator_count": 92,
+ "operators": [
+  {
+   "op": "AlphaFold3AtomCrossAttentionEncoder",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "ef06d1811e01ec7835c0cb13a994218f91b143a8bef5a209fc711f9002fcb307",
+   "case_sha256": "2e16eaa6c4cbd06fcabf956a5ba9453381a85e648bca6ade1d16f8df76b72556",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFold3DiffusionConditionedTokenUpdate",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "5725be3cbd84f8060e70c66659b9dcd9366a4cd794ec36e2ce6f8a4ffeb708dd",
+   "case_sha256": "1f60710328bc858a6c9d2c15c687a07d11820e545dc77211a6d26843360fdf0e",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFold3PairformerSinglePairFusion",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "8a54e595aef2ed3477a66c8d33d14066dd3356c8f0566a27e9999b62068c9a49",
+   "case_sha256": "74a5103cc17a10058c8b3898b9a01f37fab0dadd21ea6e8ed9181c9010070ddc",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldInvariantPointAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "632c6197bcf0854b04465452c1d295733f27d4cf9f5336273ae9e8e57a09a554",
+   "case_sha256": "1d0a5fa7a14593ad692a573543ebe5f0db3c3419eb6079cbc94466e6846e68d8",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldMSARowAttentionWithPairBias",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "beaa3d05ed4ebce2e35148ba6484f255f0e6295c11bdf029ed7b75d998ae903b",
+   "case_sha256": "8f743d98f74430f4582f7879f1c4e5f552c5d34fbfb2df50911eb33122a733d5",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldOuterProductMean",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "9b6813a66215dae4f724453b48c0b0bf0eb8803c16175940aad2432ac59b343e",
+   "case_sha256": "182030b6434cdd783e131c02dddf60f57b024208caba9bad0b4a584d70fcaece",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldRecyclingEmbedder",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "73c1cfce1df06772fb9e2868ab8225ba7243e06523950daea963107c88aab53c",
+   "case_sha256": "71a73068541431b23cca79b08c3414d623a6bd40316fddd952074448ac4f0eff",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldTemplatePointwiseAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "8de9528762fb32278b9983a2e619d153a71fed3411187880389450d3de45dff5",
+   "case_sha256": "2851c85d9bda88da0661158aeb01d1d3c16948ea4f47006fd2e331e9eabfb082",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldTriangleAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "2387209238ca35998b40162f762ae96729299be0404c0bf0e88e039a77d808a7",
+   "case_sha256": "d2b3a14a398011ba9e932d164487135f110f8f0e6beaa4e4925fed006fb58e37",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AlphaFoldTriangleMultiplication",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "030cc433e3dad050fe187414c63bda6cf91a22283d61d9dce9890fa74d09b4be",
+   "case_sha256": "a947a9e0fbf7c22860d3aa1fa876fa06941160a818692f4d885b69decbb39e7e",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "AttentionLS",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "e75c38874c730926f9e65320cd1da15d17636ed069da59146eb172170c7b3409",
+   "case_sha256": "13e3d34e642aae73d2857f5699896058bfc514ca20eaf0d045540a3435658dbf",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "BacformerProteinEmbeddingFusion",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "3f68e8747d6f5bc05fdbc7003111998e7ffad1358e9eeae0097da5b246c1c689",
+   "case_sha256": "e78930acf55e4feda179516a25121e481d9cf51708e96d83ef74c897cf548f07",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "BulkRNABertGeneExpressionEmbedding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "32146721c2423780b10de54970df7e66f7bf6b26a5f46f5c7407dddf44c07de2",
+   "case_sha256": "0f375f7bd4ef4293f741b77ba79c4a1b0c5c2434e790fc5b216efc5bd4a4efe6",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "CFConv",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "2f1074f467687fe89f6d96adc7c5d34ef2e6fde045fb23454b9eba8bf9942e76",
+   "case_sha256": "421ffe08a926a742dc33683fbd628441bdad110c7bdbf0b99f772eb51bf5b6d3",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "CONCHAttentionalVisualPoolProjection",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "81506faac8c4e370d27bd8c5ca4621ab0919631e0e54c1146899a27915f83ef2",
+   "case_sha256": "7b6b3ba47248dea90e0d750293e08f3e238a7af984ce8371e0df82158cfb905f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "CONCHCoCaImageTextCrossAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "498121086a455ea4379f7baa9066eea15938ade93f9a26ffb2a3d3a435566de4",
+   "case_sha256": "ec93745aaa37b3aeba58fb745bdf34c25d3a36f4738eec2e903dfab759f71727",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ChargePredictQEq",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "919a4cd368c8a0a5d3cea03cd6807da60aec3c76ca5f1e32c89b8f253b56617c",
+   "case_sha256": "f80fbecc106cf99a6feecc4b5c4580e7c4d235cb1c1d936980863e82bf3b6c22",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ClampWaterChannels",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "99af7f315bd964023ed80f07f4f28266b9a08f505a99b313ebfd2986f29003f7",
+   "case_sha256": "1a8a99643765e5d480e8c7ef890747b0a731f7df54f1f690ea117cbc6b1f1d13",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ColonGPTPyramidVisionTokenConnector",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c30b2494353ae818291d41a4c2a3d325e72b39caf04aeca4e4675f42262721f4",
+   "case_sha256": "e00e29e54f662d2b8455ea579d35783eb7dcd03619224e83bcb130edfceeafe9",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "CrossFormerAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "cf8737c1b3a5935eaaaf8c10e07eda62e0c755dbdf7fdb9137f0f9a33d078e5d",
+   "case_sha256": "d86746cc324c511a9ae5cbdee3649f38168808293f271774afab5eef2ebd67ca",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "CrossFormerCrossEmbed",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c6e415f42a97c7674c99b0d3a6381f304cd57d971f33a8a623f53b5c9f5b55bc",
+   "case_sha256": "40efe21712dd0a9c567018696ac4953023b2ac477af4273590a5a382514ce643",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "DNABERT2AlibiUnpadAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "2f7693f974a930e754b75110ac945c0eecf098ecec654dad7c560bb709b46327",
+   "case_sha256": "22ef2b1db84f87d55eb08eec0d04d0d973e10fde4e0e5d5325cb7fa5b0acabfb",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "DNABertChunkedSequencePoolingHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "820930839cb833050f29848387ad3f490f2a69124e7b0944f18476567a310067",
+   "case_sha256": "171857a0dd779d58173195510efa075d33d49b691e76926163ab6c28d0a362ec",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "DNAFlashGatedMixedAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "a62d8791dfbdc622d374cb88d96e3c28a02a4ca3862b16b2572d07555a8d7011",
+   "case_sha256": "9f226f1628a3cc6d7ace0e37694fdab76632a463be2c4fbcce8f7191f9352625",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "DipoleMomentPreReduce",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "7e47e8fa1960ee1ff1b3a3d591d27443f999ff4939254c10b1c2e28e85609eca",
+   "case_sha256": "bb0e3784de699388f1222db9e388b44e0c4e52d0d1aee8e7f6c243d2dd219084",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "DynamicLatentERA5ConditionFusion",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "acc10f37a444a683a956fd27eb3450457e9e5fc76a297d9e77c99044ded6958f",
+   "case_sha256": "5ffca4321bedd3ae806e1801f5be769df03963bf59ad20f14c040040c9cc9b4d",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ERA5CenterCropBicubicResize",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "143d0514f1c63e02a2061261fea66d82b709ade79d28455391728d5f1bd3c684",
+   "case_sha256": "88a437a115d70933141639675591aaae01c83978e4870d10f5982f9b66dc5795",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ERA5FullBicubicTargetCrop",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "b2d13661ae30ff70a0007daf82bc23cf2b10eee4cb877d06d01c901d071f6017",
+   "case_sha256": "88a437a115d70933141639675591aaae01c83978e4870d10f5982f9b66dc5795",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "EXAONEPathWSIGatedAttentionMIL",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "ed23d435ea686adccb87f0cf5bb3e8eaec144984779261c7fca6c94042a1ae46",
+   "case_sha256": "4ae587ad3061a08c94c928cd97c2b61b9ae44c47b4f62cd579140dca6d5e574a",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "EmbeddingAddGroupNormSiLU",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "ae308162619a70ea45571f0dd7ab5b44fdae4377cecea9876045393d7291c876",
+   "case_sha256": "c52c45d8498e099e60247cc5fed35a873208d0ac193226beb2c47920de3052f2",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "EquivariantMultiHeadAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "47085c3f8625bb17a6555fbcc5b7fb31b653b5d6f261d1f61acc29c09c5e6b77",
+   "case_sha256": "dd633ad264ba9d3e55da20bc12da1a4427bf5606c80a56bcddf115849aecef82",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "Evo8KModalFFTSequenceMixer",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "276485bc7896db834f9c20234c68127758bccfa81968b534978729b39eeff662",
+   "case_sha256": "86fbeb9b5fb26d9151fef0a99fa3762d9e8dfd875aa07cfc2f1ab189e9061361",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "EvoModalFFTStateUpdate",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "99773989a669552f62877cd5d4882b3d3517518f844f6ba5d8ffd90987e5142d",
+   "case_sha256": "4d046c301368fce95755f1d6711981f24ca1fd3bf61caae929d9c60bb0b51076",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "EvolutionOperator",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "5fbdb971ffb80b2feaa066c99609d78320f1fe38d1a708ec735926a87ba8da8e",
+   "case_sha256": "ae1e894a2d0a21c7b3066417020fd33b7949ba085231013cd19d933185fdba45",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ExpNormalSmearing",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "1be8e8540546aa2e8413e83f361816506470068d6199678bc0d9b320e8dfb4c9",
+   "case_sha256": "06454d010a39cb687340010752a17f292182a1494213a697c21c67e0b961a9f1",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "FractionBounding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "cfd3a0f4839568e35c0ddfaa3fa227d37b2b1bfd5947b2f71872e435705eebfb",
+   "case_sha256": "0f59c1b64703d04210daff23dcbc8b3fcf8a65a698252f6acb5af973c8c0098f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "FuxiSwinV2Block",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "24d7723fb2be857142f2165042131af0ec01c2aaccb9548e3918de77a38bef9e",
+   "case_sha256": "33a43381cc254bbcb2450991742314f94aa1c29b8738ce25b38eba5da41a6f7b",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "GatedEquivariantBlock",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "b395c337a3a45ac4eba41ed659ade794b992fc8d367fa2b2f067bb1e69bc824d",
+   "case_sha256": "ea07897d7ea668790ae056e5abf1f1c519cea5a1d6aeff78433c4de91bc05686",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "GeneformerAttentionPoolMultiTaskHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "52263259c5df87f2a7d7019d9e84d8e44f678af010bf7293690579de4acafbf9",
+   "case_sha256": "3e0a8ebea0fb33a4c9a321a6f089b36e929d0b77cd1db7757a5796931ee9d1c0",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "GraphTransformerConv",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "d58e17bab042d4d28a1dbfacacf7b037f92772000b9d638077ae204ed8151d8f",
+   "case_sha256": "dfea2d5d13743c53a4166ecf45b5443ec319ab41640f1e517ee8ef900260e583",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "GroupNormSiLU",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "f82be595e5751d6d97ca791a774bbd527895679368eac00a7a49084fb10b4da4",
+   "case_sha256": "b937d2eb3f724dcf7e84f18adc6f75db5d26b0c79f11cbe9f4521e2ead000e25",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "HEALPixConvNeXtBlock",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "bab419e5b4a8ae86883fb8daa28ef7168a4611f3f2ac001bae6af025244032f5",
+   "case_sha256": "5d8c5992a4317f703f325f3cf38f475195e2a2acccf1970611e8b55ef85b5f1f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "HEALPixPaddingConv2d",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "a670e06ef46e46531dfe3b4ecfe7b5f2f952c1bc453592910debe85f89b026de",
+   "case_sha256": "5392d3bc3d9563bea6fbbe37ff2c8ecfc4343d1e92a1c52fb4e6f8cc0e75b160",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "HardtanhBounding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "1276ecb59f411b59466b9b32f25e00efa8d719055c7e2a7761348d40577d6696",
+   "case_sha256": "53445560cc18bb58ef4979537ff22414ad3c74af9e5918e80ce75ee74e306ef3",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "HyenaDNASequenceMixer",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "b24d08a28da61f3e3a0f82a8cd5d25c3d3f118a92b033267b17a0f1b0e221a5a",
+   "case_sha256": "b2cbc30c8db7421574b808fea9ec7200cc3915a40f77f6796a187cbee92940c6",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "InverseRealSHTModel",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "a5bca63aca49a61f613fa61d921f76c93bdd713c7b4cc205bc6adf7cab65f95e",
+   "case_sha256": "d11a62954e7da06837e895fc40916ed0e9880caea936ff6e94eefbaabbdcd14f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "K2SightLiteImageFeatureTokenFusion",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c250b566190e02a3ac6032a36fdef707a3c62d90a9f487240295ed68f66ca320",
+   "case_sha256": "c0c77e0fcb80cfac042ad306d485e7a52600b77a7423a717b3e78c1895a51c5e",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "KRONOSMarkerAwarePatchTokenFusion",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "508c818b6703a87c1c859dc0ea29890369c89031457885f16b72e5bc3a6a4d3e",
+   "case_sha256": "db473da1a5fe0064f0f8ba5607726f9cfff6240cc8685322ceb4b99a963ad7e1",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MCLMEmbedChemicalLanguage",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "3ef2434ff33bf96a492a5b1c2c467e812bb5eefd8d83538f6df5e80cd303adfb",
+   "case_sha256": "ee3e2907f02f84c4aacfc11e39184694809d592c0e1a619bc1685eac3ef1a7b4",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MCLMLogitHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "9965821800ced19ccb568f8628629680991cb6ec5e2d98fea52257093e7d8178",
+   "case_sha256": "e5cfe6022836b4d8cbfdd0c15892600e2e6eeab45477af4fdf661647ef878eaa",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MHGGINGraphEmbedding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "db71b03035e8f4013f2c13bc3b971f725d7867f761b9daff9eecbfa94bfe7ca0",
+   "case_sha256": "35c3cecdb1317059087deb562a75a6607ced255d6eb42a5ed866c14e59f90447",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MMELONAttentionalViewAggregator",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "f738dfb4f5a2d651fa60fa3167c9d1b8a5e2ce0c126ba33b3ddc6ab136692807",
+   "case_sha256": "c64dcbc7225454bf972f14ec7c5d5e611b69ea9985b0c1a37382f403da3660d0",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MammalScalarAddEmbedding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "ebde50824066c9ebd12cd67c45e3380979fb43461bc197ee1c0e53ac8b71b77d",
+   "case_sha256": "4607b6f4419de306e0cb00d4202c7741f7b705f096913c7ea1277f282b341cd0",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MaterialDecomposerBuildingBlockHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "1a5c2827f9d8928d27be81a6ec9b7693c9d8024b4a5ba3da8d64aff5875dbcac",
+   "case_sha256": "096f1f5e356a62a1356f425e2205800504c947ce7dfbfd327aac61081bc1e8d6",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MatterGenGemNetTripletInteraction",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "985e8d85edf84cfc31b37621665d258a19d7dd38b440f617e0182e687c48ff8c",
+   "case_sha256": "6739c75600fc0f0ce63dca043639af0beafc1661c4feb2b8f109c20d716f5152",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MolformerFeatureMap_RandomFeatureMap",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "b9219cbef2e4bc38172a2041562fbf35a2f062ba2767c8592333125750fed75b",
+   "case_sha256": "12b0f2013381b79488e636f8f74c4c20be55317453f4c8493995bd2fb3a56e78",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MonthlyStandardScaler",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "7b470ddba076f116b7afc9e91109facc3e053cd9dba8ec80f06c0856e2879c69",
+   "case_sha256": "83b740b7eb8cf20bb237d5600c4e4a31b7e597b5ff83106ec7471869e60b02ca",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MultiDilatedAttentionBlock",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c208be1cc08b8c061727f688f5d211f211cf339bf76cc151d455fe1edb33a53f",
+   "case_sha256": "05df74ae920e023257b3d8951e5e998a90c334e1e36dd5cec686e38c10217dea",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MultiDilatedAttentionHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "4024b5a0602a7e7628ab347570a0e1ee5e21333f797e9a28476ce9f6fe947ec7",
+   "case_sha256": "c0fa7487f48987ec7d4a553954fe577efbae63498e3c83bf70f37bf656470ef2",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "MultiVarPatchEmbedSerial",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "96f27044acf05c6e98b85bba71d2a421dc1eed9574221819fd6afc7c76cedaba",
+   "case_sha256": "d56ccf88b60d4243ede0191643edf6c3f7db23e1d94c85b8e1065a5a3ae2bb15",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "NavierStokesPINNResidual",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "0e2d92cefb84ca9c147a48e7c2ac19c4fb3bc9ff7226ecfccd187252e39dfc78",
+   "case_sha256": "7bc704b26dcafb1a72328cc54c1d71651175d59e2823770d85858911877b5ad3",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "NeighborEmbedding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "99f24e4c9770f6d2ad554b497c64d2697e0cfcb191da7a7cc713438437588384",
+   "case_sha256": "533801b6f62ef0b15f268b5b0816b37c8142d86079659f9fed4826ea451f265b",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "NoiseConditioning",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "91626b583942d6ee894e9461a443d381f5179713a771de2d5e54048ea96acb33",
+   "case_sha256": "371a62d95c1bfdddb59117911992041fe3cfb178ee3b6dabce38da0b917ed01f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ParallelVarPatchEmbed",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "4942dfee8174cff689307cdcaaef59c99f09efc8eecf58ef5af09f38fefaa61c",
+   "case_sha256": "30e36b9346498a340b34f4a5dcc2bbb3245ac4646940d930c1e854608b3a11d2",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "PixelShuffleUpsampler4x",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "43d9dd1f257b326d2903750b87ef172c8b6a120b08ca27e4442586463d31c6d4",
+   "case_sha256": "74f8169f2376bd62d471b782b21f9946d469344e97eda7bd38d8ac524ab76920",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "PosEGNNEquivariantMessageUpdate",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "ed8f2f955fc543ac8900ddb0c49853f2114fbac005f7a534f1dd5f136b8b7a68",
+   "case_sha256": "cea7419479d63cf9205daf6ae6a75c4ef467015d3253e4aac52d2497ed37f68c",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "Precious3KGModalEmbeddingProjection",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c928d9a4e12b32aa9c0d9c108298d98b5dbbf0942e5d8cf6ee5fe39c626dabeb",
+   "case_sha256": "fda95ff5a516546b28b674ba624e565200066c1baa3b21c577a7e203005ff6d7",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "Precious3TextModalEmbeddingProjection",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "659b68112878cdd8ba988f24c6f139473d1989025c784e0676811b131d658769",
+   "case_sha256": "0ae3de96f92f900ad6c553565b7245381eb9ec0557438e70a0415546320aa93d",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "PrithviTokenToGridNeck",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "fa5b66d15ed2c6791208b88243348bef7f69188def5a404a4b6c0b7bde00a00f",
+   "case_sha256": "b531426751615d9df0d4cb53f7bce613c4e05f06c2046315750d3c4bdf8f0c25",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ProkBERTWeightedTokenPoolingClassifier",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "f552af8ba28e928c23db17b8e534e2e444596b5924bbc5e4d37fdc1f1a7e08ef",
+   "case_sha256": "0f53bfa325a3b22aae8b08fe8d6a1b24feea517953f2e9a231576b8c745681e7",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ProteinGLMContactOuterConcatHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "e1cefc6638060f3fa8caa574612d345c24434b7229d8ba41fe319af4ba0950fa",
+   "case_sha256": "fe777ce054415b2134a469af8db2c364e5e086f7e01889b945ff57fae4313d4e",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "RcanDscBamAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "fbfaa3a92e4a3b3cf574730b38272aa223168718b7c077e6a9f2109b2e1e4553",
+   "case_sha256": "c30a290e8080b7f393726f576199faa28fbd749b89622ac1199052d3ce1e85d0",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "RealSHT",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "55526f91c058cf2a07dcaaf13338538d6751fe48bb4b40288b438832d9bd5bf6",
+   "case_sha256": "7817c7300cbfccd97d7b0e3503c0782c54e5b40943481c10ebc0f96bfd977904",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ReluBounding",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "9751cabdb5430d49733cf9579dca33941f9913d02526a9c50e901f0a9c475dc0",
+   "case_sha256": "4600a95161d7136e32faf7281573e4d260f3e34896cffb42c8b56788578b7e9d",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SPADE",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "d136a87853fc0f9d2c76c2f3b86bf259431c7509bf5da1d88ef5616d0bc245e6",
+   "case_sha256": "8eb6d98147ce6ce777ba1c7f2a83e43812f85fb8abe7485f3e60ea1950b49512",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SWINShiftModel",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "964428423dd05b9e491f6814af28013cbaa99d6b34df791a3d4529733cce7f34",
+   "case_sha256": "107fb8c863c0eccb43a5e184df492f3cb5539d7b72d670f3f8ceac5996d93568",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SWINShiftNoBufferModel",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "8e05364fef3a818ed71a5a3dcb4e093c7a64728f3c6b6ea8cda291c6b8c402ad",
+   "case_sha256": "19f64c681772d306ae5d0dff4b13f56d75279a8e8a36fed7d2ea456e8db42c02",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ScalarPlusWeightedCoulomb",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "de946d7ea14e6abe462fa4097bf754d932908b76d4069a4ced32f46fa32e95c7",
+   "case_sha256": "4ed1fbd57f5da02add97a54736c2e1fea51069865e91a3d9ce02cf6f392b5197",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SegmentNTContactPredictionHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "296033ca7faaf3e97273d1b36313b06567327e203d8e7b8215145bf056d795bc",
+   "case_sha256": "42f5195743453ae485059caea357ab823658c1a3c1befb19dedf4ef4957cc0ed",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SegmentNTUNet1DSegmentationHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "9fde84d43b6c37ce168daf60ac8f5b7e99e317a1648fe441c9f06148981681eb",
+   "case_sha256": "065c04f0bedf2514a82895d406b8b8d8ceb24b7990c22430c1e0b4dbcaf3c2dd",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "ShiftedWindowAttentionSwiGLU",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "1c70d424b6d2cfc26b8f91f6b4d2ce3d76dca23af68754fecec7e4bd8cf5aeb5",
+   "case_sha256": "33757322bbf63c7428e0a44472a42f8279e5942141b235ca6382b37571dc3d33",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SmiTedEmbeddingPoolingHead",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "7a9a17431432001ab083b9be14cca91b103b0d05ce178efc56c4d544c989325b",
+   "case_sha256": "5a09de88df34dfe990742cce11cbc454d38e66587c62a87683644a660bde669e",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SpectralGatingNetwork",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "cd10e232e8a34c253abccdf3d27e317b6281e76f4f0aafa8ed2a8493222ba7e5",
+   "case_sha256": "a71cc620ec01ea25469c1a936eb7eb17b55c5d6c82133eea3fdf50ff380e9783",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "StaticCovariateStack",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "fef501ea98ae064dbc48481d1cbcfd5c4027ce7d0c1d3f9034071b3fd619cdd9",
+   "case_sha256": "5b58d9edd4765affa171a9924e53b62b6c7b5ab565f878a4fb2b3feda05a9fd7",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SumAggregation",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "4b9410ac4765318ebdf4723f604706e4e5190fdc9a0422aec34f05bf3db0c219",
+   "case_sha256": "7eb217aa00eba68701197c1a753ac284bfca2bf49616ea3c450bf04b47ca771d",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "SybilCTMultiAttentionPool",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "7d9b79bb3a29325e50dc4a835f96ab7800da910f57eb8a76cb88f2dab3b76d21",
+   "case_sha256": "84261f2641d92ed55d01a2766cdfd337480298b6e867a3ab9a82b12ed21f2751",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "TemporalPatchEmbedAddPos",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "c8258cfa2e3c0c7a4ed85505c37c2020efdd6d9921e7d8c1207e8f5fc73397aa",
+   "case_sha256": "4e0893426bb6d6abcfb7603d71c86ac488fd3ae471a8845c1242774007fa9389",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "TensorNetEmbeddingMessagePassing",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "47015822fa81d327766eba46e9092f857e1f57ebc19f5dd1c8e312a12213f08a",
+   "case_sha256": "8bd38fcf928e1ba5299cc1931a956ce7e578ef26bf99bf62362c849f06551466",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "TensorNetInteractionMessagePassing",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "d46a061848b9064a0d252d2405d78a3890e65272dd02a10197317da83c359d78",
+   "case_sha256": "7f2fdefb681f4e81d05d0e3b2fea01180fc73d78c3e8447500e1f7f35e36a426",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "TripletInteraction_Bilinear_Message_Passing",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "137b4899be41560e1d4304a22ff3db101ef5fcc0e33c6ca19d2af5975522c10f",
+   "case_sha256": "f8b7fe91f37a4bb984967ae0ec80eaf1b487ed0f20fb48980e7cc3df6d30f4a0",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "VarAggCrossAttention",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "e08888f1a754456f306f28611676799187c2054f6d6c66a8dd44b2586cca35a4",
+   "case_sha256": "777616ee672a2f78cd55cf01b211eea002d62add200f4869879669ddede7455f",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  },
+  {
+   "op": "WeatherResidualConvBlock",
+   "dtype": "fp32",
+   "scope": "forward_backward",
+   "source_sha256": "501c3d2d815025967440c6f2c901636d663290d162fb3516b6173dfd63960c18",
+   "case_sha256": "7ea10ec15bd5379168f47ece83f416eddec8d365cb3d676c7755b494c0527cc9",
+   "reference_dtype": "float64",
+   "target_dtype": "float32",
+   "seed": 42
+  }
+ ]
+}
