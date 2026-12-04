@@ -12,6 +12,8 @@ WITH_BACKWARD="${WITH_BACKWARD:-1}"
 SKIP_ACCURACY_GATE="${SKIP_ACCURACY_GATE:-0}"
 SKIP_GOLDEN="${SKIP_GOLDEN:-0}"
 GOLDEN_DIR="${GOLDEN_DIR:-}"
+EXECUTION_MODE="${EXECUTION_MODE:-cuda_graph}"
+GRAPH_FALLBACK="${GRAPH_FALLBACK:-error}"
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
     cat <<'USAGE'
@@ -20,12 +22,15 @@ Defaults: ../operators results/batch_8gpu fp32 B 0,1,2,3,4,5,6,7
 Set WITH_BACKWARD=0 to test only forward execution.
 Set SKIP_ACCURACY_GATE=1 to record accuracy but measure performance regardless of grade.
 Set SKIP_GOLDEN=1 and GOLDEN_DIR=/path/to/forward_backward/golden to reuse existing CPU FP64 golden files.
+Set EXECUTION_MODE=eager to disable graph performance; GRAPH_FALLBACK=eager explicitly permits fallback.
 USAGE
     exit 0
 fi
 
 case "${DTYPE}" in fp32|fp16|bf16|fp64) ;; *) echo "dtype must be fp32, fp16, bf16 or fp64" >&2; exit 2 ;; esac
 case "${ACCEPT_GRADE}" in S|A|B) ;; *) echo "accept grade must be S, A or B" >&2; exit 2 ;; esac
+case "${EXECUTION_MODE}" in eager|cuda_graph) ;; *) echo "invalid EXECUTION_MODE" >&2; exit 2 ;; esac
+case "${GRAPH_FALLBACK}" in error|eager) ;; *) echo "invalid GRAPH_FALLBACK" >&2; exit 2 ;; esac
 case "${WITH_BACKWARD}:${SKIP_ACCURACY_GATE}:${SKIP_GOLDEN}" in
     0:0:0|0:0:1|0:1:0|0:1:1|1:0:0|1:0:1|1:1:0|1:1:1) ;;
     *) echo "WITH_BACKWARD, SKIP_ACCURACY_GATE and SKIP_GOLDEN must be 0 or 1" >&2; exit 2 ;;
@@ -131,6 +136,7 @@ run_gpu_worker() {
             --operator-dir "${shard_dir}" --mode "${phase}"
             --device cuda --dtype "${DTYPE}" --accept-grade "${ACCEPT_GRADE}"
             --warmup 20 --iterations 100 --output-dir "${worker_output}"
+            --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
             "${backward_args[@]}")
         if [ "${SKIP_GOLDEN}" = "1" ]; then command+=(--golden-dir "${GOLDEN_DIR}"); fi
         if [ "${SKIP_ACCURACY_GATE}" = "1" ]; then command+=(--skip-accuracy-gate); fi
@@ -150,8 +156,10 @@ for shard_dir in "${SHARD_ROOT}"/*; do
     # Remove only generated phase reports that this invocation is about to replace.
     # Old per-operator measurements remain on disk but cannot enter this run's report.
     for phase in validate performance; do
-        rm -f "${report_dir}/${phase}.summary.json" "${report_dir}/${phase}.report.json" "${report_dir}/${phase}.report.csv"
-        worker_reports+=("${report_dir}/${phase}.report.json")
+        phase_report_dir="${report_dir}"
+        if [ "${phase}" = "performance" ]; then phase_report_dir="${report_dir}/${EXECUTION_MODE}"; fi
+        rm -f "${phase_report_dir}/${phase}.summary.json" "${phase_report_dir}/${phase}.report.json" "${phase_report_dir}/${phase}.report.csv"
+        worker_reports+=("${phase_report_dir}/${phase}.report.json")
     done
     echo "[GPU ${card}] ${shard_dir} -> ${worker_output}"
     CUDA_VISIBLE_DEVICES="${card}" PYTHONUNBUFFERED=1 run_gpu_worker "${shard_dir}" "${worker_output}" \
@@ -195,6 +203,8 @@ cat > "${OUTPUT_DIR}/multi_gpu.summary.json" <<EOF
   "worker_count": ${#pids[@]},
   "dtype": "${DTYPE}",
   "timing_scope": "${scope}",
+  "requested_execution_mode": "${EXECUTION_MODE}",
+  "graph_fallback": "${GRAPH_FALLBACK}",
   "skip_golden": $(if [ "${SKIP_GOLDEN}" = "1" ]; then echo true; else echo false; fi),
   "golden_dir": "${GOLDEN_DIR}",
   "skip_accuracy_gate": $(if [ "${SKIP_ACCURACY_GATE}" = "1" ]; then echo true; else echo false; fi),
