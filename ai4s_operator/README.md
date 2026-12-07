@@ -117,7 +117,7 @@ cd /mnt/shared-storage-user/ailab-sys/chenyuxiao/Operate/ai4s_op/ai4s_operator_t
 python -c 'import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.version.cuda)'
 ```
 
-`GraphTransformerConv.py` 还需要 `torch-geometric`。脚本不会自动安装依赖、申请 GPU 或提交集群任务。
+脚本不会自动安装依赖、申请 GPU 或提交集群任务。
 
 ### JAX
 

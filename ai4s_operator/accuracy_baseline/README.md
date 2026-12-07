@@ -48,3 +48,7 @@ run_ai4s.py --golden-baseline <mounted accuracy_baseline> --dtype fp32 --with-ba
 
 To extend the baseline to a new dtype/scope or new operators, generate the missing
 golden once on the reference CPU and add it to the resource store + manifest.
+
+The previous GraphTransformerConv golden used reversed attention endpoints.
+Regenerate its golden from the updated operator before validation. The runner
+checks the operator source hash before loading a saved golden.

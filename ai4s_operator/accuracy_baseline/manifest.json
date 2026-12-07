@@ -5,7 +5,7 @@
  "torch_version": "2.7.1+cu128",
  "dtype": "fp32",
  "scope": "forward_backward",
- "operator_count": 92,
+ "operator_count": 91,
  "operators": [
   {
    "op": "AlphaFold3AtomCrossAttentionEncoder",
@@ -393,16 +393,6 @@
    "scope": "forward_backward",
    "source_sha256": "52263259c5df87f2a7d7019d9e84d8e44f678af010bf7293690579de4acafbf9",
    "case_sha256": "3e0a8ebea0fb33a4c9a321a6f089b36e929d0b77cd1db7757a5796931ee9d1c0",
-   "reference_dtype": "float64",
-   "target_dtype": "float32",
-   "seed": 42
-  },
-  {
-   "op": "GraphTransformerConv",
-   "dtype": "fp32",
-   "scope": "forward_backward",
-   "source_sha256": "d58e17bab042d4d28a1dbfacacf7b037f92772000b9d638077ae204ed8151d8f",
-   "case_sha256": "dfea2d5d13743c53a4166ecf45b5443ec319ab41640f1e517ee8ef900260e583",
    "reference_dtype": "float64",
    "target_dtype": "float32",
    "seed": 42
