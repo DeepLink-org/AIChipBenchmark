@@ -2,60 +2,39 @@
 
 ## 性能执行方式：默认 CUDA Graph
 
-GPU **performance** 阶段默认 `--execution-mode cuda_graph`，不调用 `torch.compile`。
-CPU 性能始终使用 Eager；golden、smoke 和 validate 的计算方式不变。
+从 `ai4s_operator/pytorch/` 运行。GPU 性能测试默认使用 CUDA Graph，每次重放执行一次算子（K=1）。日常要测更稳定的组平均耗时时，用 `--graph-repeats auto`。下面复用已有 golden，只跑一轮性能。将 GPU 编号和 golden 目录改为实际值。
 
 ```bash
-# 在 2999 的 test_xiaoyu 容器内，跳过精度门禁测性能
-cd /workspace/AIChipBenchmark/ai4s_operator/pytorch
-CUDA_VISIBLE_DEVICES=7 python benchmark_batch.py \
-  --mode all --device cuda --dtype fp32 --with-backward \
-  --skip-accuracy-gate --warmup 20 --iterations 100 \
-  --execution-mode cuda_graph --output-dir results/graph_batch
-
-# 原来的 Eager 计时：在上面命令中改为
-# --execution-mode eager
+CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
+  --mode performance --device cuda --dtype fp32 --with-backward \
+  --golden-dir results/batch/forward_backward/golden \
+  --skip-accuracy-gate --execution-mode cuda_graph --graph-repeats auto \
+  --warmup 20 --iterations 100 \
+  --output-dir "results/perf_$(date +%Y%m%d_%H%M%S)"
 ```
 
-Graph 使用固定 GPU 缓冲区。计时前先预热捕获所需路径（3 次），生成同设备 Eager 参考、
-捕获前向及可选反向，再连续检查 2 次独立重放的输出和输入/参数梯度。
-检查容差用于发现重放错误，不等同于 CPU FP64 的 S/A/B 精度等级。
-每次重放前，在计时区间外恢复输入、参数/缓冲区并清理固定梯度缓冲区，
-以避免原地修改及梯度累积。随后按 `--warmup` 丢弃预热重放，并保存 `--iterations` 次测量。
+需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。需要生成 golden 时，参见 [第 3 节第一步](#第一步批量生成对齐基准及梯度按-dtype)。
 
-捕获、检查、数据恢复均不计入重放耗时；分别记录 `graph_capture_time_ms`、
-`graph_setup_time_ms`。Graph 仍测 GPU Event 区间，不是纯 kernel 活动时间之和。
-其内存峰值包含持久缓冲区和图内存池，不应与 Eager 的峰值视为同一内存布局。
+- **自动 K** 根据单次重放的实测耗时及显存预算，选择一张图内的执行次数。正式预热重放 20 次图，随后计时 100 次图重放。每个样本用整图 Event 耗时除以 K。
+- **单次 Graph 或 Eager** 用 `--graph-repeats 1` 测单次图重放。测普通 PyTorch 执行时再加 `--execution-mode eager`。
+- **多轮固定 K** 时加 `--graph-plan-dir results/graph_plans`，各轮共用同一计划目录、GPU 和 golden，分别指定输出目录。单轮测量可以省略计划目录。更换用例、GPU 或软件版本时，使用新的计划目录。
+- **预热时长** 默认按重放次数控制。需要额外时长条件时，可加 `--warmup-seconds 0.5`，要求预热次数达标且累计 Event 耗时达到 0.5 秒。
 
-不支持捕获、替换张量状态或修改 Python 状态的算子返回 `unsupported_cuda_graph`，批量继续其他算子。
-统计/随机算子及 `previous_re` 状态暂需专用 adapter。不静默回退。
-只有显式加 `--graph-fallback eager` 才允许尝试 Eager；OOM 等资源错误不会自动回退。
-JSON/CSV 均记录实际 `execution_mode`、`requested_execution_mode` 和 `fallback_reason`。
+Graph 准备阶段检查输出和梯度，失败记为 `unsupported_cuda_graph`。需要允许回退时可显式设置 `--graph-fallback eager`，并按结果中的实际 `execution_mode` 解读成绩。
 
-**批量结果路径已按请求的执行模式分开**（精度与 golden 可复用）：
+上述命令的批量结果：
 
 ```text
-results/graph_batch/forward_backward/
-├── golden/<算子名>/
-├── accuracy/cuda/fp32/<算子名>.json
-├── perf/cuda/fp32/cuda_graph/<算子名>.json
-├── logs/perf/cuda/fp32/cuda_graph/<算子名>.log
-└── reports/cuda/fp32/cuda_graph/all.report.csv
+<output-dir>/forward_backward/perf/cuda/fp32/cuda_graph/<算子名>.json
+<output-dir>/forward_backward/reports/cuda/fp32/cuda_graph/performance.report.csv
+<output-dir>/forward_backward/reports/cuda/fp32/cuda_graph/performance.summary.json
 ```
 
-显式回退结果仍位于请求的 `cuda_graph/` 目录，查看实际 `execution_mode=eager`，不能当作 Graph 成绩。
-切换为 Eager 时，性能与 all/performance 报告目录中的 `cuda_graph/` 对应变为 `eager/`。
-仅运行 validate/golden 的报告目录保持旧结构。下文旧路径示例中的 perf、all/performance reports
-请补上执行模式这一层；单算子 `--output` 仍完全由调用者指定。
+使用 Eager 时，路径中的执行模式层为 `eager`。只测前向时，`forward_backward` 改为 `forward`。下文出现的旧性能路径需补上执行模式这一层。
 
-结果保留兼容字段 `kernel_time_us`（Event 耗时中位数），另提供更明确的
-`device_elapsed_median_us`；`mean_time_us` 为均值，`wall_time_us` 为墙钟中位数，
-`wall_mean_time_us` 为墙钟均值。`samples.device_elapsed_us/wall_us` 保存原始采样，
-`std_time_us/cv_pct` 描述**单轮采样内**波动，不是独立多轮均值之间的 CV。
-汇总 CSV 包含这些指标；不同执行模式不会合并覆盖，性能 baseline 也必须匹配实际执行模式。
+在 CSV 中查看 `mean_time_us` 和实际 K（`graph_repeats`）。K&gt;1 时均值和 P95 都基于组平均样本。单算子 JSON 保存归一化样本、整图样本与实际预热时长。`metrics.cv_pct` 描述单轮样本的波动。跨轮比较时，用相同配置的各轮 `mean_time_us` 另算样本 CV。
 
-多卡脚本同样默认 Graph；用 `EXECUTION_MODE=eager` 切换，
-`GRAPH_FALLBACK=eager` 显式允许回退。
+多卡脚本默认用 CUDA Graph，可通过 `EXECUTION_MODE=eager` 切换执行方式。
 
 原目录中的 PyTorch 脚本已移至本目录；现在从 `pytorch/` 执行下列命令。分级配置与 JAX 工具共用上一级的 `accuracy_policy.json`。文件命名迁移及全部路径参数见[总 README](../README.md)。
 
