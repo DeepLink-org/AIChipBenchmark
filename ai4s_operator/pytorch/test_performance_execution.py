@@ -20,6 +20,20 @@ from summarize_results import collect
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_report_does_not_merge_different_k_or_warmup(self):
+        with TemporaryDirectory() as tmp:
+            paths=[]
+            for i,(k,seconds) in enumerate([(4,0.0),(8,0.0),(8,0.5)]):
+                row={"framework":"pytorch","op":"Example","dtype":"float32","case_id":"same",
+                     "status":"success","mode":"performance","execution_mode":"cuda_graph",
+                     "requested_execution_mode":"cuda_graph","timing_method":"cuda_event",
+                     "timing_scope":"same","graph_repeats":k,"warmup_seconds":seconds,"metrics":{}}
+                path=Path(tmp)/f'{i}.json';path.write_text(json.dumps(row));paths.append(path)
+            rows=collect(paths)
+            self.assertEqual(len(rows),3)
+            self.assertEqual({(r['graph_repeats'],r['warmup_seconds']) for r in rows},
+                             {(4,0.0),(8,0.0),(8,0.5)})
+
     def test_raw_samples_and_cpu_default(self):
         args = SimpleNamespace(file=Path("Example.py"), mode="performance", dtype="fp32", seed=42,
                                warmup=0, iterations=3, with_backward=False,
@@ -92,6 +106,73 @@ class ExecutionTests(unittest.TestCase):
 
 @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
 class CUDAReplayTests(unittest.TestCase):
+    def test_auto_calibration_restores_mutable_state_and_reuses_fixed_plan(self):
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(2., device="cuda"))
+                self.register_buffer("offset", torch.tensor(3., device="cuda"))
+            def forward(self, x):
+                x.add_(1)
+                self.offset.add_(1)
+                return x * self.weight + self.offset
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(file=Path("Example.py"), mode="performance", dtype="fp32", seed=42,
+                                   warmup=2, warmup_seconds=0.0, iterations=4, with_backward=True,
+                                   graph_repeats="auto", graph_target_us=100000.0, graph_max_repeats=4,
+                                   graph_memory_budget_mib=1024.0, graph_plan=Path(tmp)/"plan.json",
+                                   execution_mode="cuda_graph", graph_fallback="error", baseline_result=None)
+            def preparation(*_):
+                return Model(), [torch.arange(8., device="cuda")], {}, {"case_id": "fixed", "seed": 42,
+                                                                       "source_sha256": "fixture"}
+            with patch.object(runner, "prepare", side_effect=preparation):
+                first = runner.run_performance(args, torch.device("cuda"), {"version": "test"}, {})
+                second = runner.run_performance(args, torch.device("cuda"), {"version": "test"}, {})
+            self.assertEqual(first["graph_repeats"], 4)
+            self.assertFalse(first["graph_calibration"]["plan_reused"])
+            self.assertTrue(second["graph_calibration"]["plan_reused"])
+            self.assertEqual(second["graph_repeats"], 4)
+            self.assertEqual(first["graph_check"]["status"], "passed")
+
+    def test_group_graph_has_independent_mutable_inputs_state_and_gradients(self):
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(2., device="cuda"))
+                self.register_buffer("offset", torch.tensor(3., device="cuda"))
+            def forward(self, x):
+                x.add_(1)
+                self.offset.add_(1)
+                return x * self.weight + self.offset
+        inputs = [torch.arange(8., device="cuda")]
+        graph = GraphExecution(Model(), inputs, True, True, runner.fresh_inputs, tensor_leaves,
+                               repeats=4)
+        self.assertEqual(len({slot.leaves[0].data_ptr() for slot in graph.slots}), 4)
+        self.assertEqual(len({slot.model.weight.data_ptr() for slot in graph.slots}), 4)
+        for _ in range(3):
+            with torch.cuda.stream(graph.stream):
+                graph.reset(); graph.replay()
+            graph.stream.synchronize()
+            for slot in graph.slots:
+                torch.testing.assert_close(slot.output, (inputs[0] + 1) * 2 + 4)
+                torch.testing.assert_close(slot.leaves[0].grad, torch.full_like(inputs[0], 2))
+                torch.testing.assert_close(slot.model.weight.grad, (inputs[0] + 1).sum())
+
+    def test_group_normalization_and_gpu_duration_warmup(self):
+        args = SimpleNamespace(file=Path("Example.py"), mode="performance", dtype="fp32", seed=42,
+                               warmup=3, warmup_seconds=0.001, iterations=6, with_backward=True,
+                               graph_repeats=4, execution_mode="cuda_graph", graph_fallback="error",
+                               baseline_result=None)
+        with patch.object(runner, "prepare", return_value=(torch.nn.Linear(8, 4).cuda(),
+                                                         [torch.randn(2, 8, device="cuda")], {}, None)):
+            result = runner.run_performance(args, torch.device("cuda"), {"version": "test"}, {})
+        self.assertGreaterEqual(result["warmup_actual_replays"], 3)
+        self.assertGreaterEqual(result["warmup_device_seconds"], 0.001)
+        samples = result["samples"]
+        self.assertEqual(len(samples["device_elapsed_us"]), 6)
+        self.assertEqual(samples["device_elapsed_us"], [x / 4 for x in samples["group_device_elapsed_us"]])
+        self.assertEqual(result["sample_unit"], "group_average_per_execution")
+
     def test_inplace_saved_autograd_history_is_not_reused_before_capture(self):
         class Model(torch.nn.Module):
             def forward(self, x):

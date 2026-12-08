@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import uuid
 
 from accuracy_grading import grade_cfg, is_pass, load_policy
 from discover_operators import imports_jax
+from graph_configuration import parse_repeats
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DTYPES = {"fp32": "float32", "fp16": "float16", "bf16": "bfloat16", "fp64": "float64"}
@@ -176,6 +178,12 @@ def main():
                         help="measure performance regardless of accuracy grade; a compatible golden is still required")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--graph-repeats", type=parse_repeats, default=1)
+    parser.add_argument("--graph-plan-dir", type=Path, help="shared auto-K plans for repeated rounds")
+    parser.add_argument("--graph-target-us", type=float, default=1000.0)
+    parser.add_argument("--graph-max-repeats", type=int, default=100)
+    parser.add_argument("--graph-memory-budget-mib", type=float, default=8192.0)
+    parser.add_argument("--warmup-seconds", type=float, default=0.0)
     parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
                         help="GPU performance mode; golden/validate are unchanged, CPU uses eager")
     parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error")
@@ -190,6 +198,16 @@ def main():
         parser.error("--device must be cpu, cuda or cuda:<index>")
     if args.warmup < 0 or args.iterations < 1 or (args.timeout is not None and args.timeout <= 0):
         parser.error("invalid warmup, iterations or timeout")
+    if not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0:
+        parser.error("invalid graph repeats or warmup seconds")
+    if (not math.isfinite(args.graph_target_us) or args.graph_target_us <= 0 or args.graph_max_repeats < 1
+            or not math.isfinite(args.graph_memory_budget_mib) or args.graph_memory_budget_mib <= 0):
+        parser.error("invalid graph calibration limits")
+    if args.graph_plan_dir and args.graph_repeats != "auto":
+        parser.error("--graph-plan-dir requires --graph-repeats auto")
+    if (args.graph_repeats != 1 or args.warmup_seconds > 0) and (
+            args.execution_mode != "cuda_graph" or args.device == "cpu"):
+        parser.error("graph repeats / time warmup require CUDA Graph on CUDA")
     args.operator_dir = args.operator_dir.resolve()
     args.operator_list = args.operator_list.resolve() if args.operator_list else None
     args.output_dir = args.output_dir.resolve()
@@ -261,8 +279,16 @@ def main():
             continue
         if args.mode == "performance" and not args.dry_run and accuracy_matches(accuracy, golden, op, args, policy):
             report_paths.append(accuracy)
-        outcomes.append(run_child(target_args + ["--mode", "performance", "--warmup", str(args.warmup),
+        graph_options = ["--graph-target-us", str(args.graph_target_us),
+                         "--graph-max-repeats", str(args.graph_max_repeats),
+                         "--graph-memory-budget-mib", str(args.graph_memory_budget_mib)]
+        if args.graph_plan_dir:
+            graph_options += ["--graph-plan", str(args.graph_plan_dir.resolve() / args.device.replace(':', '_')
+                                                  / args.dtype / scope / (op.stem + ".json"))]
+        outcomes.append(run_child(target_args + graph_options + ["--mode", "performance", "--warmup", str(args.warmup),
                                                  "--iterations", str(args.iterations),
+                                                 "--graph-repeats", str(args.graph_repeats),
+                                                 "--warmup-seconds", str(args.warmup_seconds),
                                                  "--execution-mode", args.execution_mode,
                                                  "--graph-fallback", args.graph_fallback],
                                   performance, root / "logs" / "perf" / perf_target / (op.stem + ".log"),
