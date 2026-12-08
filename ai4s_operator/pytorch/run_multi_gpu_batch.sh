@@ -13,6 +13,7 @@ SKIP_ACCURACY_GATE="${SKIP_ACCURACY_GATE:-0}"
 SKIP_GOLDEN="${SKIP_GOLDEN:-0}"
 GOLDEN_DIR="${GOLDEN_DIR:-}"
 EXECUTION_MODE="${EXECUTION_MODE:-cuda_graph}"
+ACCURACY_REPEAT="${ACCURACY_REPEAT:-1}"
 GRAPH_FALLBACK="${GRAPH_FALLBACK:-error}"
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -135,6 +136,7 @@ run_gpu_worker() {
         command=(python "${SCRIPT_DIR}/benchmark_batch.py"
             --operator-dir "${shard_dir}" --mode "${phase}"
             --device cuda --dtype "${DTYPE}" --accept-grade "${ACCEPT_GRADE}"
+            --accuracy-repeat "${ACCURACY_REPEAT}"
             --warmup 20 --iterations 100 --output-dir "${worker_output}"
             --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
             "${backward_args[@]}")

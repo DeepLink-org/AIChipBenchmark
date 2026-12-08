@@ -249,23 +249,52 @@ def run_validate(args, device, policy, override):
         raise ValueError(f"golden target_dtype {metadata.get('target_dtype')} != {NAMES[args.dtype]}")
     if args.with_backward and not metadata.get("with_backward"):
         raise ValueError("generate golden with --with-backward before comparing gradients")
-    output, gradients = execute(model, inputs, args, override)
     atol_scale = override.get("atol_scale", 1.0)
-    evaluation = compare_outputs(output, torch_load(args.golden / "outputs.pt"), args.dtype,
-                                 policy, args.transcendental_factor, side="forward", atol_scale=atol_scale)
-    result = {**base_result(args, device, policy), **evaluation, "status": "success",
-              "case_id": metadata["case_id"], "reference_device": "cpu", "reference_dtype": "float64",
-              "required_fraction": resolve_fraction(policy, args.dtype, "forward"),
-              "transcendental_factor": args.transcendental_factor,
-              "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()}}
-    if args.with_backward:
-        expected_grads = torch_load(args.golden / "gradients.pt")
-        gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy,
-                                          args.transcendental_factor, side="gradient", atol_scale=atol_scale)
-        result["gradient_evaluation"] = gradient_result
-        result["forward_grade"] = result["accuracy_grade"]
-        result["accuracy_grade"] = worst_grade([result["accuracy_grade"], gradient_result["accuracy_grade"]],
-                                               grade_cfg(policy))
+    expected_outputs = torch_load(args.golden / "outputs.pt")
+    expected_grads = torch_load(args.golden / "gradients.pt") if args.with_backward else None
+    cfg = grade_cfg(policy)
+    repeat = max(1, int(getattr(args, "accuracy_repeat", 1) or 1))
+
+    def _one_run():
+        output, gradients = execute(model, inputs, args, override)
+        evaluation = compare_outputs(output, expected_outputs, args.dtype,
+                                     policy, args.transcendental_factor, side="forward", atol_scale=atol_scale)
+        res = {**base_result(args, device, policy), **evaluation, "status": "success",
+               "case_id": metadata["case_id"], "reference_device": "cpu", "reference_dtype": "float64",
+               "required_fraction": resolve_fraction(policy, args.dtype, "forward"),
+               "transcendental_factor": args.transcendental_factor,
+               "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()}}
+        if args.with_backward:
+            gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy,
+                                              args.transcendental_factor, side="gradient", atol_scale=atol_scale)
+            res["gradient_evaluation"] = gradient_result
+            res["forward_grade"] = res["accuracy_grade"]
+            res["accuracy_grade"] = worst_grade([res["accuracy_grade"], gradient_result["accuracy_grade"]], cfg)
+        return res
+
+    runs = [_one_run() for _ in range(repeat)]
+    # Median iteration: a real, complete observation at the 50th percentile of the
+    # grade distribution. Avoids both the plurality trap of a mode vote and the
+    # synthetic component-wise median that may combine incompatible measurements.
+    def _rank_key(res):
+        g = res.get("accuracy_grade")
+        return (cfg["rank"].get(g, len(cfg["rank"])), -(res.get("metrics", {}).get("cosine_similarity") or 0.0))
+    runs_sorted = sorted(runs, key=_rank_key)
+    result = runs_sorted[len(runs_sorted) // 2]
+    if repeat > 1:
+        def _dist(key):
+            return {g: sum(1 for r in runs if r.get(key) == g) for g in cfg["order"]
+                    if any(r.get(key) == g for r in runs)}
+        result["accuracy_repeat"] = repeat
+        result["grade_samples"] = [r.get("accuracy_grade") for r in runs]
+        result["grade_distribution"] = _dist("accuracy_grade")
+        result["forward_grade_distribution"] = _dist("forward_grade")
+        if args.with_backward:
+            result["gradient_grade_distribution"] = {
+                g: sum(1 for r in runs if (r.get("gradient_evaluation") or {}).get("accuracy_grade") == g)
+                for g in cfg["order"]
+                if any((r.get("gradient_evaluation") or {}).get("accuracy_grade") == g for r in runs)}
+        result["grade_stable"] = len({r.get("accuracy_grade") for r in runs}) == 1
     grade = result["accuracy_grade"]
     result["passed"] = is_pass(policy, grade, args.accept_grade)
     result["accept_grade"] = args.accept_grade
@@ -448,6 +477,9 @@ def main():
     parser.add_argument("--accept-grade", default=None,
                         help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--accuracy-repeat", type=int, default=1,
+                        help="repeat graded validation N times and report the median iteration "
+                             "(plus the grade distribution); 1 keeps single-shot behaviour")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",

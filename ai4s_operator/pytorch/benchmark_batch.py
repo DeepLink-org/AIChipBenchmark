@@ -182,6 +182,8 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--accuracy-repeat", type=int, default=1,
+                        help="repeat graded validation N times; the child reports the median iteration")
     parser.add_argument("--timeout", type=float, help="optional timeout in seconds for each operator/stage")
     parser.add_argument("--dry-run", action="store_true", help="print planned commands only; no operators or writes")
     args = parser.parse_args()
@@ -248,7 +250,8 @@ def main():
         target_args = common + ["--device", args.device, "--dtype", args.dtype, "--golden", str(golden)]
         if args.mode in ("all", "validate"):
             outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
-                                                     "--transcendental-factor", str(args.transcendental_factor)],
+                                                     "--transcendental-factor", str(args.transcendental_factor),
+                                                     "--accuracy-repeat", str(args.accuracy_repeat)],
                                       accuracy, root / "logs" / "accuracy" / target / (op.stem + ".log"),
                                       "validate", op, args))
             if not args.dry_run:
