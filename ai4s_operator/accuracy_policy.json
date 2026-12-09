@@ -2,45 +2,117 @@
   "version": "operator-standard-2026-09-10-v1",
   "source": "多等级分级制（默认 S/A/B/C/F）",
   "grades": {
-    "order": ["S", "A", "B", "C", "F"],
-    "tolerance_grades": ["S", "A", "B"],
+    "order": [
+      "S",
+      "A",
+      "B",
+      "C",
+      "F"
+    ],
+    "tolerance_grades": [
+      "S",
+      "A",
+      "B"
+    ],
     "fail_grade": "C",
     "fatal_grade": "F",
     "accept_grade": "B",
     "integer_match_grade": "S",
-    "integer_mismatch_grade": "C"
+    "integer_mismatch_grade": "C",
+    "indeterminate_below_agreement": 0.6
   },
   "required_fraction": 0.999,
   "required_fraction_by_dtype": {},
   "required_fraction_by_side": {},
   "thresholds": {
     "fp32": {
-      "S": {"atol": 1e-8, "rtol": 1e-6, "fraction": 0.999},
-      "A": {"atol": 1e-7, "rtol": 1e-5, "fraction": 0.999},
-      "B": {"atol": 1e-6, "rtol": 1e-4, "fraction": 0.999}
+      "S": {
+        "atol": 1e-08,
+        "rtol": 1e-06,
+        "fraction": 0.999
+      },
+      "A": {
+        "atol": 1e-07,
+        "rtol": 1e-05,
+        "fraction": 0.999
+      },
+      "B": {
+        "atol": 1e-06,
+        "rtol": 0.0001,
+        "fraction": 0.999
+      }
     },
     "fp16": {
-      "S": {"atol": 1e-5, "rtol": 1e-3, "fraction": 0.999},
-      "A": {"atol": 1e-4, "rtol": 2e-3, "fraction": 0.999},
-      "B": {"atol": 1e-3, "rtol": 1e-2, "fraction": 0.999}
+      "S": {
+        "atol": 1e-05,
+        "rtol": 0.001,
+        "fraction": 0.999
+      },
+      "A": {
+        "atol": 0.0001,
+        "rtol": 0.002,
+        "fraction": 0.999
+      },
+      "B": {
+        "atol": 0.001,
+        "rtol": 0.01,
+        "fraction": 0.999
+      }
     },
     "bf16": {
-      "S": {"atol": 1e-5, "rtol": 1.6e-2, "fraction": 0.999},
-      "A": {"atol": 1e-4, "rtol": 3.2e-2, "fraction": 0.999},
-      "B": {"atol": 1e-3, "rtol": 5e-2, "fraction": 0.999}
+      "S": {
+        "atol": 1e-05,
+        "rtol": 0.016,
+        "fraction": 0.999
+      },
+      "A": {
+        "atol": 0.0001,
+        "rtol": 0.032,
+        "fraction": 0.999
+      },
+      "B": {
+        "atol": 0.001,
+        "rtol": 0.05,
+        "fraction": 0.999
+      }
     },
     "fp64": {
-      "S": {"atol": 1e-16, "rtol": 1e-14, "fraction": 0.999},
-      "A": {"atol": 1e-14, "rtol": 1e-12, "fraction": 0.999},
-      "B": {"atol": 1e-12, "rtol": 1e-9, "fraction": 0.999}
+      "S": {
+        "atol": 1e-16,
+        "rtol": 1e-14,
+        "fraction": 0.999
+      },
+      "A": {
+        "atol": 1e-14,
+        "rtol": 1e-12,
+        "fraction": 0.999
+      },
+      "B": {
+        "atol": 1e-12,
+        "rtol": 1e-09,
+        "fraction": 0.999
+      }
     }
   },
-  "relative_error_epsilon": {"fp32": 1e-30, "fp16": 1e-30, "bf16": 1e-30, "fp64": 1e-300},
-  "ftz_absolute_error_limit": 1e-7,
-  "ftz_apply_grades": ["A", "B"],
-  "transcendental_relax_grades": ["A", "B"],
+  "relative_error_epsilon": {
+    "fp32": 1e-30,
+    "fp16": 1e-30,
+    "bf16": 1e-30,
+    "fp64": 1e-300
+  },
+  "ftz_absolute_error_limit": 1e-07,
+  "ftz_apply_grades": [
+    "A",
+    "B"
+  ],
+  "transcendental_relax_grades": [
+    "A",
+    "B"
+  ],
   "unexpected_nonfinite_policy": "any_mismatch_is_fatal",
   "operator_overrides": {
-    "NavierStokesPINNResidual": {"requires_autograd_forward": true}
+    "NavierStokesPINNResidual": {
+      "requires_autograd_forward": true
+    }
   }
 }

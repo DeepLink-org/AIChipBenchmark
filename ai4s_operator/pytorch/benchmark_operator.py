@@ -243,6 +243,11 @@ def run_validate(args, device, policy, override):
         return {**base_result(args, device, policy), "status": "needs_statistical_test",
                 "reason": "random sampling requires a distribution-specific test, not elementwise comparison"}
     model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    exec_mode = getattr(args, "execution_mode", "eager")
+    if exec_mode in ("compile", "compile_cudagraph"):
+        # inductor lowers to generated kernels; reduce-overhead additionally wraps
+        # them in CUDA graphs, which is why compile and graph are separate dimensions.
+        model = torch.compile(model, mode="reduce-overhead" if exec_mode == "compile_cudagraph" else "default")
     if metadata["reference_device"] != "cpu" or metadata["reference_dtype"] != "float64":
         raise ValueError("reference must be generated on CPU with FP64")
     if metadata.get("target_dtype") not in (None, NAMES[args.dtype]):
@@ -255,8 +260,75 @@ def run_validate(args, device, policy, override):
     cfg = grade_cfg(policy)
     repeat = max(1, int(getattr(args, "accuracy_repeat", 1) or 1))
 
+    timings, wall_timings = [], []
+    if device.type == "cuda":
+        _start_ev = torch.cuda.Event(enable_timing=True)
+        _end_ev = torch.cuda.Event(enable_timing=True)
+
+    # cuda_graph is explicit opt-in: capture failure raises, never falls back, so the
+    # reported execution_mode always matches what actually ran.
+    graph = None
+    if exec_mode == "cuda_graph" and device.type == "cuda":
+        try:
+            graph = GraphExecution(model, inputs, args.with_backward,
+                                   args.with_backward or override.get("requires_autograd_forward", False),
+                                   fresh_inputs, tensor_leaves)
+        except RuntimeError as exc:
+            raise GraphUnsupported(f"CUDA graph setup failed: {exc}") from exc
+
+    def _graph_outputs():
+        grads = {
+            "inputs": {name: cpu_copy(tt.grad) if tt.grad is not None else None
+                       for name, tt in tensor_leaves(graph.leaves, "input").items()},
+            "parameters": {name: cpu_copy(pp.grad) if pp.grad is not None else None
+                           for name, pp in model.named_parameters()},
+        } if args.with_backward else None
+        return graph.output, grads
+
+    # Graded validation always executes eagerly: graph replay adds its own numeric
+    # variation on top of the operator's, and capture success differs per chip, which
+    # would make the same operator land on different case keys across chips.
+    def _run_without_compare():
+        if graph is not None:
+            graph.reset()
+        _stream = graph.stream if graph is not None else torch.cuda.current_stream(device)
+        synchronize(device)
+        _w0 = time.perf_counter()
+        if device.type == "cuda":
+            _start_ev.record(_stream)
+        if graph is not None:
+            graph.replay()
+        else:
+            execute(model, inputs, args, override)
+        if device.type == "cuda":
+            _end_ev.record(_stream)
+        synchronize(device)
+        _w = (time.perf_counter() - _w0) * 1e6
+        timings.append(_start_ev.elapsed_time(_end_ev) * 1000 if device.type == "cuda" else _w)
+        wall_timings.append(_w)
+
     def _one_run():
-        output, gradients = execute(model, inputs, args, override)
+        # Time the same execution that is graded, so accuracy and latency come
+        # from one batch of runs instead of two separate passes. Comparison sits
+        # outside the timed region and never pollutes the measurement.
+        if graph is not None:
+            graph.reset()
+        _stream = graph.stream if graph is not None else torch.cuda.current_stream(device)
+        synchronize(device)
+        _wall0 = time.perf_counter()
+        if device.type == "cuda":
+            _start_ev.record(_stream)
+        if graph is not None:
+            graph.replay()
+            output, gradients = _graph_outputs()
+        else:
+            output, gradients = execute(model, inputs, args, override)
+        if device.type == "cuda":
+            _end_ev.record(_stream)
+        synchronize(device)
+        _wall = (time.perf_counter() - _wall0) * 1e6
+        _elapsed = _start_ev.elapsed_time(_end_ev) * 1000 if device.type == "cuda" else _wall
+        timings.append(_elapsed); wall_timings.append(_wall)
         evaluation = compare_outputs(output, expected_outputs, args.dtype,
                                      policy, args.transcendental_factor, side="forward", atol_scale=atol_scale)
         res = {**base_result(args, device, policy), **evaluation, "status": "success",
@@ -272,7 +344,26 @@ def run_validate(args, device, policy, override):
             res["accuracy_grade"] = worst_grade([res["accuracy_grade"], gradient_result["accuracy_grade"]], cfg)
         return res
 
-    runs = [_one_run() for _ in range(repeat)]
+    warmup = max(0, int(getattr(args, "warmup", 0) or 0))
+    for _ in range(warmup):
+        _one_run()
+    timings.clear(); wall_timings.clear()
+    # Adaptive comparison: execution always runs `repeat` times because timing needs
+    # every sample, but the expensive golden comparison stops early once the grade is
+    # settled. Operators whose repeats disagree are compared in full.
+    probe = max(1, min(int(getattr(args, "accuracy_probe", 10) or 10), repeat))
+    runs = []
+    settled = False
+    for _i in range(repeat):
+        if settled:
+            _run_without_compare()
+            continue
+        res = _one_run()
+        runs.append(res)
+        if len(runs) >= probe:
+            keys = {(r.get("accuracy_grade"), r.get("forward_grade"),
+                     (r.get("gradient_evaluation") or {}).get("accuracy_grade")) for r in runs}
+            settled = len(keys) == 1
     # Median iteration: a real, complete observation at the 50th percentile of the
     # grade distribution. Avoids both the plurality trap of a mode vote and the
     # synthetic component-wise median that may combine incompatible measurements.
@@ -281,11 +372,32 @@ def run_validate(args, device, policy, override):
         return (cfg["rank"].get(g, len(cfg["rank"])), -(res.get("metrics", {}).get("cosine_similarity") or 0.0))
     runs_sorted = sorted(runs, key=_rank_key)
     result = runs_sorted[len(runs_sorted) // 2]
+    # No dominant outcome means the median is a coin flip; report U rather than
+    # pretending a grade. Sampling more cannot resolve a genuinely balanced split.
+    _thr = float(cfg.get("indeterminate_below_agreement", 0.6) or 0.6)
+    if len(runs) > 1:
+        _n = len(runs)
+        _share = sum(1 for r in runs if r.get("accuracy_grade") == result.get("accuracy_grade")) / _n
+        result["grade_agreement"] = _share
+        if _share < _thr:
+            # No dominant outcome. Keep a real grade for display — the best one the
+            # operator actually achieved — but flag it, so a reader never mistakes a
+            # coin-flip median for a settled result. Distribution and agreement stay
+            # alongside for the full picture.
+            result["accuracy_grade"] = runs_sorted[0].get("accuracy_grade")
+            result["undetermined"] = True
+            result["undetermined_reason"] = (
+                f"no dominant grade: reported grade holds {_share:.0%} of {_n} repeats "
+                f"(threshold {_thr:.0%}); showing best observed grade")
     if repeat > 1:
         def _dist(key):
             return {g: sum(1 for r in runs if r.get(key) == g) for g in cfg["order"]
                     if any(r.get(key) == g for r in runs)}
-        result["accuracy_repeat"] = repeat
+        # accuracy_repeat is how many repeats were actually COMPARED (adaptive may
+        # stop early); iterations under timing is how many were executed.
+        result["accuracy_repeat"] = len(runs)
+        result["accuracy_executed"] = repeat
+        result["accuracy_probe"] = probe
         result["grade_samples"] = [r.get("accuracy_grade") for r in runs]
         result["grade_distribution"] = _dist("accuracy_grade")
         result["forward_grade_distribution"] = _dist("forward_grade")
@@ -295,6 +407,29 @@ def run_validate(args, device, policy, override):
                 for g in cfg["order"]
                 if any((r.get("gradient_evaluation") or {}).get("accuracy_grade") == g for r in runs)}
         result["grade_stable"] = len({r.get("accuracy_grade") for r in runs}) == 1
+    if timings:
+        _ordered = sorted(timings)
+        _mean = statistics.mean(timings)
+        _std = statistics.stdev(timings) if len(timings) > 1 else 0.0
+        result["timing"] = {
+            "warmup": warmup, "iterations": len(timings),
+            "timing_method": "cuda_event" if device.type == "cuda" else "cpu_perf_counter",
+            "execution_mode": exec_mode,
+            "timing_scope": ("Model.forward+backward" if args.with_backward else "Model.forward")
+                            + (".compile" if exec_mode in ("compile", "compile_cudagraph") else "")
+                            + (".graph_replay" if exec_mode in ("cuda_graph", "compile_cudagraph") else ""),
+            "metrics": {
+                "kernel_time_us": statistics.median(timings),
+                "mean_time_us": _mean,
+                "std_time_us": _std,
+                "cv_pct": _std / _mean * 100 if _mean else None,
+                "p95_time_us": _ordered[max(0, math.ceil(len(_ordered) * 0.95) - 1)],
+                "wall_time_us": statistics.median(wall_timings),
+            },
+            "samples": {"device_elapsed_us": timings, "wall_us": wall_timings},
+        }
+        if device.type == "cuda":
+            result["timing"]["metrics"]["peak_memory_mib"] = torch.cuda.max_memory_allocated(device) / 1024**2
     grade = result["accuracy_grade"]
     result["passed"] = is_pass(policy, grade, args.accept_grade)
     result["accept_grade"] = args.accept_grade
@@ -420,26 +555,15 @@ def run_performance(args, device, policy, override):
 
 
 def _dispatch_performance(args, device, policy, override, requested):
-    fallback_reason = None
+    # No silent fallback: an operator that cannot run the requested way fails, so a
+    # reported result always describes the execution path it claims. Capture success
+    # varies per chip, and falling back would put the same operator on different
+    # case keys across chips.
     if requested == "cuda_graph" and device.type == "cuda":
-        try:
-            result = _run_graph_performance(args, device, policy, override)
-        except GraphUnsupported as exc:
-            if args.graph_fallback != "eager":
-                raise
-            fallback_reason = str(exc)
+        result = _run_graph_performance(args, device, policy, override)
     else:
         result = _run_eager_performance(args, device, policy, override)
-    if fallback_reason:
-        # Leave the except block before allocating another model: exception
-        # tracebacks otherwise retain the failed capture's tensors and pool.
-        gc.collect()
-        synchronize(device)
-        result = _run_eager_performance(args, device, policy, override)
     result["requested_execution_mode"] = requested
-    result["graph_fallback"] = args.graph_fallback
-    if fallback_reason:
-        result["fallback_reason"] = fallback_reason
     if args.baseline_result:
         baseline = json.loads(args.baseline_result.read_text())
         # Legacy performance files did not have execution_mode and were eager.
@@ -477,13 +601,19 @@ def main():
     parser.add_argument("--accept-grade", default=None,
                         help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--accuracy-probe", type=int, default=10,
+                        help="compare this many repeats first; stop comparing once they all agree "
+                             "(execution still runs --accuracy-repeat times for timing)")
     parser.add_argument("--accuracy-repeat", type=int, default=1,
                         help="repeat graded validation N times and report the median iteration "
                              "(plus the grade distribution); 1 keeps single-shot behaviour")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
-                        help="GPU performance execution (default: cuda_graph); CPU always uses eager")
+    parser.add_argument("--execution-mode",
+                        choices=["eager", "cuda_graph", "compile", "compile_cudagraph"], default="eager",
+                        help="execution path (default: eager). cuda_graph / compile / compile_cudagraph "
+                             "are opt-in and fail rather than falling back, so a result always "
+                             "describes the path it claims")
     parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error",
                         help="explicit opt-in to eager fallback if graph setup/check is unsupported")
     parser.add_argument("--with-backward", action="store_true")

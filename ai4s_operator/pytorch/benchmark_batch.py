@@ -101,6 +101,26 @@ def accuracy_ready(path, golden, op, args, policy):
     return is_pass(policy, result.get("accuracy_grade"), args.accept_grade)
 
 
+def _split_timing(accuracy_path, performance_path, op, args, golden):
+    """Write the perf JSON from the timing block of a graded run (single-pass mode)."""
+    try:
+        data = json.loads(Path(accuracy_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    timing = data.get("timing")
+    if not isinstance(timing, dict) or not timing.get("metrics"):
+        return False
+    perf = {k: v for k, v in data.items() if k not in ("timing", "outputs", "gradient_evaluation")}
+    perf.update(timing)
+    perf["mode"] = "performance"
+    perf["metrics"] = timing["metrics"]
+    perf["status"] = "success"
+    performance_path.parent.mkdir(parents=True, exist_ok=True)
+    performance_path.write_text(json.dumps(perf, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                                encoding="utf-8")
+    return True
+
+
 def run_child(command, output, log, mode, op, args):
     """Stage JSON results atomically so a failed retry cannot expose a stale success."""
     if args.dry_run:
@@ -176,12 +196,13 @@ def main():
                         help="measure performance regardless of accuracy grade; a compatible golden is still required")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
+    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph", "compile", "compile_cudagraph"], default="eager",
                         help="GPU performance mode; golden/validate are unchanged, CPU uses eager")
     parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--accuracy-probe", type=int, default=10)
     parser.add_argument("--accuracy-repeat", type=int, default=1,
                         help="repeat graded validation N times; the child reports the median iteration")
     parser.add_argument("--timeout", type=float, help="optional timeout in seconds for each operator/stage")
@@ -251,11 +272,21 @@ def main():
         if args.mode in ("all", "validate"):
             outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
                                                      "--transcendental-factor", str(args.transcendental_factor),
-                                                     "--accuracy-repeat", str(args.accuracy_repeat)],
+                                                     "--accuracy-repeat", str(args.accuracy_repeat),
+                                                     "--accuracy-probe", str(args.accuracy_probe),
+                                                     "--warmup", str(args.warmup),
+                                                     "--execution-mode", args.execution_mode,
+                                                     "--graph-fallback", args.graph_fallback],
                                       accuracy, root / "logs" / "accuracy" / target / (op.stem + ".log"),
                                       "validate", op, args))
             if not args.dry_run:
                 report_paths.append(accuracy)
+                # One batch of runs produces both results: split the timing block
+                # out of the graded result so no separate performance pass is needed.
+                if _split_timing(accuracy, performance, op, args, golden):
+                    report_paths.append(performance)
+                    outcomes.append({"op": op.stem, "mode": "performance", "status": "reused_from_validate",
+                                     "result": str(performance)})
         if args.mode == "validate":
             continue
         if not args.dry_run and not args.skip_accuracy_gate and not accuracy_ready(accuracy, golden, op, args, policy):

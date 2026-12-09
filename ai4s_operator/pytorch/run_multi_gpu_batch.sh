@@ -12,8 +12,10 @@ WITH_BACKWARD="${WITH_BACKWARD:-1}"
 SKIP_ACCURACY_GATE="${SKIP_ACCURACY_GATE:-0}"
 SKIP_GOLDEN="${SKIP_GOLDEN:-0}"
 GOLDEN_DIR="${GOLDEN_DIR:-}"
-EXECUTION_MODE="${EXECUTION_MODE:-cuda_graph}"
+EXECUTION_MODE="${EXECUTION_MODE:-eager}"
 ACCURACY_REPEAT="${ACCURACY_REPEAT:-1}"
+ACCURACY_PROBE="${ACCURACY_PROBE:-10}"
+WARMUP="${WARMUP:-20}"
 GRAPH_FALLBACK="${GRAPH_FALLBACK:-error}"
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -30,7 +32,7 @@ fi
 
 case "${DTYPE}" in fp32|fp16|bf16|fp64) ;; *) echo "dtype must be fp32, fp16, bf16 or fp64" >&2; exit 2 ;; esac
 case "${ACCEPT_GRADE}" in S|A|B) ;; *) echo "accept grade must be S, A or B" >&2; exit 2 ;; esac
-case "${EXECUTION_MODE}" in eager|cuda_graph) ;; *) echo "invalid EXECUTION_MODE" >&2; exit 2 ;; esac
+case "${EXECUTION_MODE}" in eager|cuda_graph|compile|compile_cudagraph) ;; *) echo "invalid EXECUTION_MODE: ${EXECUTION_MODE}" >&2; exit 2 ;; esac
 case "${GRAPH_FALLBACK}" in error|eager) ;; *) echo "invalid GRAPH_FALLBACK" >&2; exit 2 ;; esac
 case "${WITH_BACKWARD}:${SKIP_ACCURACY_GATE}:${SKIP_GOLDEN}" in
     0:0:0|0:0:1|0:1:0|0:1:1|1:0:0|1:0:1|1:1:0|1:1:1) ;;
@@ -131,13 +133,14 @@ fi
 run_gpu_worker() {
     local shard_dir="$1" worker_output="$2" phase worker_status=0
     local -a command
-    # Explicit phases keep CPU golden generation out of the parallel GPU stage.
-    for phase in validate performance; do
+    # Single pass: the graded run times the same executions and batch splits the
+    # timing into the perf JSON, so no separate performance phase is needed.
+    for phase in validate; do
         command=(python "${SCRIPT_DIR}/benchmark_batch.py"
             --operator-dir "${shard_dir}" --mode "${phase}"
             --device cuda --dtype "${DTYPE}" --accept-grade "${ACCEPT_GRADE}"
-            --accuracy-repeat "${ACCURACY_REPEAT}"
-            --warmup 20 --iterations 100 --output-dir "${worker_output}"
+            --accuracy-repeat "${ACCURACY_REPEAT}" --accuracy-probe "${ACCURACY_PROBE}"
+            --warmup "${WARMUP}" --iterations "${ACCURACY_REPEAT}" --output-dir "${worker_output}"
             --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
             "${backward_args[@]}")
         if [ "${SKIP_GOLDEN}" = "1" ]; then command+=(--golden-dir "${GOLDEN_DIR}"); fi
