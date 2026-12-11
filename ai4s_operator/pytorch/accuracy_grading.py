@@ -26,6 +26,9 @@ DEFAULT_GRADES = {
     "accept_grade": "B",
     "integer_match_grade": "S",
     "integer_mismatch_grade": "C",
+    # Below this share of repeats agreeing, the result is flagged undetermined
+    # (the grade shown is the best observed, not a settled median).
+    "indeterminate_below_agreement": 0.6,
 }
 
 

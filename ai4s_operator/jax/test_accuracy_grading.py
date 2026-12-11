@@ -49,7 +49,8 @@ class GradingTests(unittest.TestCase):
 
     def test_factor_and_cosine(self):
         policy=load_policy()
-        self.assertEqual(effective_thresholds(policy,"fp32",3)["S"],policy["thresholds"]["fp32"]["S"])
+        self.assertEqual(effective_thresholds(policy, "fp32", 3)["S"],
+                         effective_thresholds(policy, "fp32", 1)["S"])
         self.assertAlmostEqual(self.compare([1e200,2e200],[1e200,2e200])["metrics"]["cosine_similarity"],1.)
 
 

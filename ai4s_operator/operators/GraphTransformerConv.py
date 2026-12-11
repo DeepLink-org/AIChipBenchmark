@@ -1,94 +1,53 @@
+"""GraphTransformerConv attention and aggregation for a weather-model graph.
+
+Source: https://github.com/ecmwf/anemoi-models/blob/ffdf35de84df9780e2e007879983253cbf472b8f/src/anemoi/models/layers/conv.py#L90-L131
+Benchmark: https://github.com/DeepLink-org/AIChipBenchmark/blob/254fe1067b9437044b5642d547bc78eb3305b2ee/ai4s_operator/operators/GraphTransformerConv.py
+
+The benchmark uses synthetic graphs. Edge attributes, when supplied, are
+already projected to the attention heads.
 """
-GraphTransformerConv - Message passing with attention on graph edges.
 
-From: anemoi.models.layers.conv:GraphTransformerConv
-
-Core operation:
-  1. Compute attention scores: (query_i * key_j).sum(-1) / sqrt(d)
-  2. Apply softmax normalization per target node
-  3. Dropout (if training)
-  4. Aggregate weighted values: sum(value_j * alpha)
-
-Notes:
-  - Stripped distributed sharding code (shard_heads, shard_sequence)
-  - Removed ProcessGroup handling
-  - Uses torch.nn.functional.softmax and scaled_dot_product_attention pattern
-  - Real tensor shapes from production (80M edges typical for weather models)
-"""
+from typing import Optional
 
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torch import Tensor
-from torch_geometric.utils import softmax, scatter
+from torch import Tensor, nn
+from torch.nn import functional as F
 
 
-# ==========================================
-# Graph Transformer Conv Core
-# ==========================================
+def edge_softmax(scores: Tensor, target: Tensor, num_nodes: int) -> Tensor:
+    index = target[:, None].expand_as(scores)
+    peak = scores.new_full((num_nodes, scores.shape[1]), -torch.inf)
+    peak.scatter_reduce_(0, index, scores.detach(), reduce="amax", include_self=True)
+    numerator = (scores - peak[target]).exp()
+    denominator = scores.new_zeros(peak.shape).index_add(0, target, numerator)
+    return numerator / denominator[target]
+
+
 def graph_transformer_conv(
     query: Tensor,
     key: Tensor,
     value: Tensor,
-    edge_attr: Tensor,
     edge_index: Tensor,
-    out_channels: int,
+    edge_attr: Optional[Tensor] = None,
     dropout_p: float = 0.0,
 ) -> Tensor:
-    """
-    Functional core of graph transformer convolution.
-
-    Args:
-        query: (num_edges, heads, head_dim)
-        key: (num_edges, heads, head_dim)
-        value: (num_edges, heads, head_dim)
-        edge_attr: Optional edge features
-        edge_index: (2, num_edges) with [src, dst]
-        out_channels: output dimension
-        dropout_p: dropout probability
-
-    Returns:
-        out: (num_nodes, heads, head_dim) aggregated output
-    """
-    num_nodes = edge_index[1].max().item() + 1
-    heads = query.shape[1]
-    head_dim = query.shape[2]
-
-    # Add edge attributes to key if present
+    """Aggregate source K/V for each destination Q, with one softmax per destination."""
+    src, dst = edge_index
+    edge_key = key[src]
+    edge_value = value[src]
     if edge_attr is not None:
-        key = key + edge_attr
+        edge_key = edge_key + edge_attr
+        edge_value = edge_value + edge_attr
 
-    # Attention score: (Q_i * K_j) / sqrt(d)
-    scores = (query * key).sum(dim=-1) / (head_dim ** 0.5)
-
-    # Softmax per target node
-    alpha = softmax(scores, edge_index[1], num_nodes=num_nodes)
-
-    # Dropout
+    scores = (query[dst] * edge_key).sum(dim=-1) / query.shape[-1] ** 0.5
+    alpha = edge_softmax(scores, dst, query.shape[0])
     if dropout_p > 0.0:
         alpha = F.dropout(alpha, p=dropout_p, training=True)
 
-    # Weighted value aggregation
-    if edge_attr is not None:
-        weighted_value = (value + edge_attr) * alpha.view(-1, heads, 1)
-    else:
-        weighted_value = value * alpha.view(-1, heads, 1)
-
-    # Aggregate: sum over edges for each target node
-    out = scatter(
-        weighted_value,
-        edge_index[1],
-        dim=0,
-        dim_size=num_nodes,
-        reduce="sum"
-    )
-
-    return out
+    weighted_value = edge_value * alpha.unsqueeze(-1)
+    return weighted_value.new_zeros(query.shape).index_add(0, dst, weighted_value)
 
 
-# ==========================================
-# Model wrapper for end-to-end testing
-# ==========================================
 class Model(nn.Module):
     def __init__(
         self,
@@ -103,78 +62,59 @@ class Model(nn.Module):
         self.heads = heads
         self.head_dim = out_channels // heads
         self.dropout = dropout
-
-        # Linear projections for Q, K, V
         self.lin_query = nn.Linear(in_channels, out_channels, bias=False)
         self.lin_key = nn.Linear(in_channels, out_channels, bias=False)
         self.lin_value = nn.Linear(in_channels, out_channels, bias=False)
 
-        # Simple edge projection (optional)
-        self.edge_attr = torch.randn(1, out_channels)
+    def forward(
+        self, x: Tensor, edge_index: Tensor, edge_attr: Optional[Tensor] = None
+    ) -> Tensor:
+        """Map [nodes, in_channels] to [nodes, out_channels].
 
-    def forward(self, x: Tensor, edge_index: Tensor) -> Tensor:
+        edge_index has shape [2, edges] with source and destination rows.
+        edge_attr, if supplied, has shape [edges, heads, head_dim].
         """
-        Args:
-            x: (num_nodes, in_channels)
-            edge_index: (2, num_edges)
-
-        Returns:
-            out: (num_nodes, out_channels)
-        """
-        # Project source and target nodes
-        query = self.lin_query(x[edge_index[0]])  # (num_edges, out_channels)
-        key = self.lin_key(x[edge_index[1]])      # (num_edges, out_channels)
-        value = self.lin_value(x[edge_index[0]])  # (num_edges, out_channels)
-
-        # Reshape for multi-head
-        query = query.view(-1, self.heads, self.head_dim)
-        key = key.view(-1, self.heads, self.head_dim)
-        value = value.view(-1, self.heads, self.head_dim)
-
-        # Apply graph transformer conv
+        query = self.lin_query(x).unflatten(-1, (self.heads, self.head_dim))
+        key = self.lin_key(x).unflatten(-1, (self.heads, self.head_dim))
+        value = self.lin_value(x).unflatten(-1, (self.heads, self.head_dim))
         out = graph_transformer_conv(
-            query, key, value,
-            edge_attr=None,
-            edge_index=edge_index,
-            out_channels=self.out_channels,
-            dropout_p=self.dropout if self.training else 0.0
+            query,
+            key,
+            value,
+            edge_index,
+            edge_attr=edge_attr,
+            dropout_p=self.dropout if self.training else 0.0,
         )
-
-        # Flatten heads back
-        out = out.view(out.shape[0], -1)
-
-        return out
+        return out.flatten(1)
 
 
-# ==========================================
-# Hyperparameters & Data Generation
-# ==========================================
-# From production weather model config (e.g., AIFS single field model)
-NUM_NODES = 2621  # Icosahedral grid (121x721 lat/lon ~ 2621 unique points)
-NUM_EDGES = 15726  # k-NN or geographic neighborhood
+NUM_NODES = 2621
+NUM_EDGES = 15726
 IN_CHANNELS = 128
 OUT_CHANNELS = 128
 NUM_HEADS = 8
 
+PROFILES = {
+    "weather-2621": {"nodes": NUM_NODES, "edges": NUM_EDGES},
+    "small-512": {"nodes": 512, "edges": 3072},
+    "small-512-edge-attr": {"nodes": 512, "edges": 3072, "edge_attr": True},
+}
+DEFAULT_PROFILE = "weather-2621"
 
-def get_inputs():
-    """Tensors fed into Model.forward(...). Returns a list."""
-    torch.manual_seed(42)
 
-    # Node features: (num_nodes, in_channels)
-    x = torch.randn(NUM_NODES, IN_CHANNELS, dtype=torch.float32)
-
-    # Edge indices: (2, num_edges)
-    edge_index = torch.randint(0, NUM_NODES, (2, NUM_EDGES), dtype=torch.long)
-
+def get_inputs(profile_name=None):
+    profile = PROFILES[DEFAULT_PROFILE if profile_name is None else profile_name]
+    rng = torch.Generator().manual_seed(42)
+    n = profile["nodes"]
+    x = torch.randn(n, IN_CHANNELS, generator=rng)
+    edge_index = torch.randint(n, (2, profile["edges"]), generator=rng)
+    if profile.get("edge_attr"):
+        edge_attr = torch.randn(
+            profile["edges"], NUM_HEADS, OUT_CHANNELS // NUM_HEADS, generator=rng
+        )
+        return [x, edge_index, edge_attr]
     return [x, edge_index]
 
 
-def get_init_inputs():
-    """Args for Model(...). Returns a list in positional order."""
-    return [
-        IN_CHANNELS,
-        OUT_CHANNELS,
-        NUM_HEADS,
-        0.0,  # dropout_p
-    ]
+def get_init_inputs(profile_name=None):
+    return [IN_CHANNELS, OUT_CHANNELS, NUM_HEADS, 0.0]

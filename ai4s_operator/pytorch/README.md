@@ -81,7 +81,7 @@ cd /mnt/shared-storage-user/ailab-sys/chenyuxiao/Operate/ai4s_op/ai4s_operator_t
 python -c 'import torch; print("PyTorch:", torch.__version__); print("CUDA:", torch.cuda.is_available())'
 ```
 
-当前支持 CPU、CUDA，以及使用 PyTorch CUDA 接口的兼容设备。`GraphTransformerConv` 额外需要 `torch-geometric`。脚本不会安装依赖或申请 Slurm 资源，应在已获得资源的环境中运行。
+当前支持 CPU、CUDA，以及使用 PyTorch CUDA 接口的兼容设备。脚本不会安装依赖或申请 Slurm 资源，应在已获得资源的环境中运行。
 
 先确定本轮的三个设置：
 

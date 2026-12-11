@@ -104,6 +104,27 @@ def accuracy_ready(path, golden, op, args, policy):
     return is_pass(policy, result.get("accuracy_grade"), args.accept_grade)
 
 
+def _split_timing(accuracy_path, performance_path, execution):
+    """Write the perf JSON from the timing block of a graded run (single-pass mode)."""
+    try:
+        data = json.loads(Path(accuracy_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    timing = data.get("timing")
+    if (data.get("status") != "success" or not isinstance(timing, dict)
+            or timing.get("execution_mode") != execution or not timing.get("metrics")):
+        return False
+    perf = {k: v for k, v in data.items() if k not in ("timing", "outputs", "gradient_evaluation")}
+    perf.update(timing)
+    perf["mode"] = "performance"
+    perf["metrics"] = timing["metrics"]
+    perf["status"] = "success"
+    temporary = performance_path.with_name(performance_path.name + "." + uuid.uuid4().hex + ".tmp")
+    write_json(temporary, perf)
+    temporary.replace(performance_path)
+    return True
+
+
 def run_child(command, output, log, mode, op, args):
     """Stage JSON results atomically so a failed retry cannot expose a stale success."""
     if args.dry_run:
@@ -173,6 +194,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=SCRIPT_DIR / "results" / "batch")
     parser.add_argument("--golden-dir", type=Path,
                         help="optional external directory containing per-operator CPU FP64 golden folders")
+    parser.add_argument("--skip-golden", action="store_true", help="reuse existing goldens in all mode")
     parser.add_argument("--with-backward", action="store_true")
     parser.add_argument("--accept-grade", default=None,
                         help="acceptance grade; defaults to the policy grades.accept_grade")
@@ -188,20 +210,29 @@ def main():
     parser.add_argument("--graph-max-repeats", type=int, default=100)
     parser.add_argument("--graph-memory-budget-mib", type=float, default=8192.0)
     parser.add_argument("--warmup-seconds", type=float, default=0.0)
-    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph"], default="cuda_graph",
-                        help="GPU performance mode; golden/validate are unchanged, CPU uses eager")
+    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph", "compile", "compile_cudagraph"],
+                        help="execution path; defaults to CUDA Graph for GPU performance and eager for validation")
     parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--accuracy-probe", type=int, default=10)
+    parser.add_argument("--accuracy-repeat", type=int, default=1,
+                        help="repeat graded validation N times; the child reports the median iteration")
     parser.add_argument("--timeout", type=float, help="optional timeout in seconds for each operator/stage")
     parser.add_argument("--dry-run", action="store_true", help="print planned commands only; no operators or writes")
     args = parser.parse_args()
+    validate_execution = args.execution_mode or "eager"
+    args.execution_mode = args.execution_mode or ("cuda_graph" if args.mode in ("all", "performance") else "eager")
     if args.device != "cpu" and args.device != "cuda" and not (
             args.device.startswith("cuda:") and args.device[5:].isdigit()):
         parser.error("--device must be cpu, cuda or cuda:<index>")
     if args.warmup < 0 or args.iterations < 1 or (args.timeout is not None and args.timeout <= 0):
         parser.error("invalid warmup, iterations or timeout")
+    if args.accuracy_repeat < 1 or args.accuracy_probe < 1:
+        parser.error("accuracy repeat and probe must be positive")
+    if args.skip_golden and args.mode != "all":
+        parser.error("--skip-golden requires --mode all")
     if not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0:
         parser.error("invalid graph repeats or warmup seconds")
     if (not math.isfinite(args.graph_target_us) or args.graph_target_us <= 0 or args.graph_max_repeats < 1
@@ -219,6 +250,8 @@ def main():
     args.policy = args.policy.resolve()
     fixed_graph = (args.mode in ("all", "performance") and args.device != "cpu"
                    and args.execution_mode == "cuda_graph" and not args.experimental_graph_options)
+    if fixed_graph:
+        validate_execution = "eager"
     if not args.experimental_graph_options and (
             args.graph_repeats not in (None, 1) or args.warmup_seconds > 0
             or fixed_graph and args.graph_repeats is not None):
@@ -253,13 +286,13 @@ def main():
     golden_target = DTYPES[args.dtype]
     # Namespace by REQUESTED mode. Explicit fallback records its actual mode in
     # JSON/CSV; it must never be mistaken for a graph replay measurement.
-    execution = "eager" if args.device == "cpu" else args.execution_mode
+    execution = "eager" if args.device == "cpu" and args.execution_mode == "cuda_graph" else args.execution_mode
     perf_target = f"{target}/{execution}"
     outcomes, report_paths = [], []
     if not args.dry_run:
         root.mkdir(parents=True, exist_ok=True)
         (root / "operator_files.txt").write_text("".join(p.name + "\n" for p in operators))
-        if args.mode in ("all", "golden"):
+        if args.mode in ("all", "golden") and not args.skip_golden:
             golden_root.mkdir(parents=True, exist_ok=True)
     for index, op in enumerate(operators, 1):
         print(f"[{index}/{len(operators)}] {op.stem}", flush=True)
@@ -271,7 +304,7 @@ def main():
         if args.with_backward:
             common += ["--with-backward"]
         outside_fixed_table = fixed_graph and op.stem not in fixed_cases
-        if args.mode in ("all", "golden"):
+        if args.mode in ("all", "golden") and not args.skip_golden:
             if not args.dry_run and golden_ready(golden, op, args.with_backward, args.seed, golden_target):
                 print("  golden: reused compatible CPU FP64 reference", flush=True)
                 outcomes.append({"op": op.stem, "mode": "golden", "status": "reused", "result": str(golden)})
@@ -295,11 +328,24 @@ def main():
             target_args += ["--golden", str(golden)]
         if args.mode in ("all", "validate"):
             outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
-                                                     "--transcendental-factor", str(args.transcendental_factor)],
+                                                     "--transcendental-factor", str(args.transcendental_factor),
+                                                     "--accuracy-repeat", str(args.accuracy_repeat),
+                                                     "--accuracy-probe", str(args.accuracy_probe),
+                                                     "--warmup", str(args.warmup),
+                                                     "--execution-mode", validate_execution,
+                                                     "--graph-fallback", args.graph_fallback],
                                       accuracy, root / "logs" / "accuracy" / target / (op.stem + ".log"),
                                       "validate", op, args))
             if not args.dry_run:
                 report_paths.append(accuracy)
+                # Fixed and experimental Graph performance require their own replay protocol.
+                if ((args.mode == "validate" or execution != "cuda_graph" and args.accuracy_repeat == args.iterations)
+                        and (outcomes[-1]["status"] == "success" or args.skip_accuracy_gate)
+                        and _split_timing(accuracy, performance, execution)):
+                    report_paths.append(performance)
+                    outcomes.append({"op": op.stem, "mode": "performance", "status": "reused_from_validate",
+                                     "result": str(performance)})
+                    continue
         if args.mode == "validate":
             continue
         if outside_fixed_table:
@@ -347,7 +393,7 @@ def main():
                         *map(str, report_paths), "--output", str(summary_dir / (args.mode + ".report.json")),
                         "--csv", str(summary_dir / (args.mode + ".report.csv"))], check=True)
     print(f"Results: {root}\nSummary: {summary_dir / (args.mode + '.summary.json')}")
-    return 0 if all(row["status"] in ("success", "reused", "skipped_outside_fixed_graph_table")
+    return 0 if all(row["status"] in ("success", "reused", "reused_from_validate", "skipped_outside_fixed_graph_table")
                     for row in outcomes) else 1
 
 
