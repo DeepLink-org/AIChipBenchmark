@@ -153,6 +153,7 @@ def main():
                    "--device", "cuda", "--dtype", "fp32", "--with-backward", "--golden",
                    str(root / "reference" / op["operator"]), "--warmup", "20", "--iterations", str(iterations),
                    "--warmup-seconds", "0", "--execution-mode", "cuda_graph", "--graph-fallback", "error",
+                   "--experimental-graph-options",
                    "--graph-repeats", "auto" if label == "auto" else "1", "--output", str(result)]
         if label == "auto":
             command += ["--graph-plan", str(root / "plans" / (op["operator"]+".json"))]

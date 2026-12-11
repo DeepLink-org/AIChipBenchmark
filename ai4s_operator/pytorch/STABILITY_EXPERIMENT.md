@@ -9,7 +9,7 @@
 python benchmark_operator.py --file ../operators/CFConv.py \
   --mode performance --device cuda --dtype fp32 --with-backward \
   --golden /path/to/existing/golden/CFConv \
-  --graph-repeats 10 --warmup 20 --warmup-seconds 0.5 \
+  --experimental-graph-options --graph-repeats 10 --warmup 20 --warmup-seconds 0.5 \
   --iterations 100 --output /path/to/new/performance.json
 ```
 

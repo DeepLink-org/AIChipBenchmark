@@ -76,7 +76,7 @@ def collect(paths):
             row["fallback_reason"] = source.get("fallback_reason")
             row["graph_capture_time_ms"] = source.get("graph_capture_time_ms")
             row["graph_check_status"] = source.get("graph_check", {}).get("status")
-            for field in ("graph_repeats", "requested_graph_repeats", "sample_unit", "graph_buffer_layout",
+            for field in ("graph_repeats", "requested_graph_repeats", "fixed_graph_case_id", "sample_unit", "graph_buffer_layout",
                           "warmup", "warmup_seconds", "warmup_actual_replays", "warmup_actual_executions",
                           "warmup_device_seconds", "warmup_wall_seconds", "iterations"):
                 row[field] = source.get(field)
@@ -99,7 +99,7 @@ def main():
                   "wall_time_us", "wall_mean_time_us", "peak_memory_mib", "compile_time_ms",
                   "execution_mode", "requested_execution_mode", "fallback_reason", "graph_capture_time_ms",
                   "graph_check_status", "validate_status", "performance_status", "performance_error",
-                  "graph_repeats", "requested_graph_repeats", "sample_unit", "graph_buffer_layout",
+                  "graph_repeats", "requested_graph_repeats", "fixed_graph_case_id", "sample_unit", "graph_buffer_layout",
                   "warmup", "warmup_seconds", "warmup_actual_replays", "warmup_actual_executions",
                   "warmup_device_seconds", "warmup_wall_seconds", "iterations",
                   "timing_method", "timing_scope"]

@@ -14,6 +14,7 @@ import uuid
 
 from accuracy_grading import grade_cfg, is_pass, load_policy
 from discover_operators import imports_jax
+from fixed_graph import check_fixed_graph_options, load_fixed_graph_table
 from graph_configuration import parse_repeats
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -134,6 +135,7 @@ def run_child(command, output, log, mode, op, args):
                   "status": "unsupported_cuda_graph" if payload.get("status") == "unsupported_cuda_graph" else "error",
                   "execution_mode": payload.get("execution_mode"),
                   "requested_execution_mode": payload.get("requested_execution_mode"),
+                  "requested_graph_repeats": payload.get("requested_graph_repeats"),
                   "error_type": payload.get("error_type"),
                   "accuracy_grade": None, "metrics": {}, "exec_eff": None,
                   "error": reason or (result.get("error") if isinstance(result, dict) else None)
@@ -175,11 +177,13 @@ def main():
     parser.add_argument("--accept-grade", default=None,
                         help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--skip-accuracy-gate", action="store_true",
-                        help="measure performance regardless of accuracy grade; a compatible golden is still required")
+                        help="measure without an accuracy gate; fixed Graph performance can rebuild inputs without golden")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--graph-repeats", type=parse_repeats, default=1)
-    parser.add_argument("--graph-plan-dir", type=Path, help="shared auto-K plans for repeated rounds")
+    parser.add_argument("--experimental-graph-options", action="store_true",
+                        help="opt in to offline experiments outside the fixed Graph protocol")
+    parser.add_argument("--graph-repeats", type=parse_repeats, help="experimental repeats per Graph")
+    parser.add_argument("--graph-plan-dir", type=Path, help="shared experimental auto-K plans")
     parser.add_argument("--graph-target-us", type=float, default=1000.0)
     parser.add_argument("--graph-max-repeats", type=int, default=100)
     parser.add_argument("--graph-memory-budget-mib", type=float, default=8192.0)
@@ -205,7 +209,7 @@ def main():
         parser.error("invalid graph calibration limits")
     if args.graph_plan_dir and args.graph_repeats != "auto":
         parser.error("--graph-plan-dir requires --graph-repeats auto")
-    if (args.graph_repeats != 1 or args.warmup_seconds > 0) and (
+    if (args.graph_repeats not in (None, 1) or args.warmup_seconds > 0) and (
             args.execution_mode != "cuda_graph" or args.device == "cpu"):
         parser.error("graph repeats / time warmup require CUDA Graph on CUDA")
     args.operator_dir = args.operator_dir.resolve()
@@ -213,8 +217,25 @@ def main():
     args.output_dir = args.output_dir.resolve()
     args.golden_dir = args.golden_dir.resolve() if args.golden_dir else None
     args.policy = args.policy.resolve()
+    fixed_graph = (args.mode in ("all", "performance") and args.device != "cpu"
+                   and args.execution_mode == "cuda_graph" and not args.experimental_graph_options)
+    if not args.experimental_graph_options and (
+            args.graph_repeats not in (None, 1) or args.warmup_seconds > 0
+            or fixed_graph and args.graph_repeats is not None):
+        parser.error("manual Graph options require --experimental-graph-options")
+    use_inputs_without_golden = (fixed_graph and args.mode == "performance"
+                                 and args.skip_accuracy_gate and args.golden_dir is None)
     try:
         operators = select_operators(args.operator_dir, args.operator_list)
+        if fixed_graph:
+            table = load_fixed_graph_table()
+            check_fixed_graph_options(args, table["profile"])
+            fixed_cases = table["cases"]
+            if args.mode == "performance" and args.operator_list is None:
+                missing = sorted(fixed_cases.keys() - {op.stem for op in operators})
+                if missing and args.operator_dir == (SCRIPT_DIR.parent / "operators").resolve():
+                    raise ValueError("fixed Graph operators missing from source: " + ", ".join(missing))
+                operators = [op for op in operators if op.stem in fixed_cases]
     except ValueError as exc:
         parser.error(str(exc))
     if not operators:
@@ -249,6 +270,7 @@ def main():
                   "--policy", str(args.policy), "--seed", str(args.seed)]
         if args.with_backward:
             common += ["--with-backward"]
+        outside_fixed_table = fixed_graph and op.stem not in fixed_cases
         if args.mode in ("all", "golden"):
             if not args.dry_run and golden_ready(golden, op, args.with_backward, args.seed, golden_target):
                 print("  golden: reused compatible CPU FP64 reference", flush=True)
@@ -259,11 +281,18 @@ def main():
                 outcomes.append(outcome)
         if args.mode == "golden":
             continue
-        if not args.dry_run and not golden_ready(golden, op, args.with_backward, args.seed, golden_target):
+        if outside_fixed_table and args.mode == "performance":
+            outcomes.append({"op": op.stem, "mode": "performance", "status": "missing_fixed_graph_k"})
+            print("  performance skipped: no calibrated fixed K", flush=True)
+            continue
+        if not args.dry_run and not use_inputs_without_golden and not golden_ready(
+                golden, op, args.with_backward, args.seed, golden_target):
             outcomes.append({"op": op.stem, "mode": args.mode, "status": "skipped_no_valid_golden"})
             print("  skipped: no compatible CPU FP64 golden", flush=True)
             continue
-        target_args = common + ["--device", args.device, "--dtype", args.dtype, "--golden", str(golden)]
+        target_args = common + ["--device", args.device, "--dtype", args.dtype]
+        if not use_inputs_without_golden:
+            target_args += ["--golden", str(golden)]
         if args.mode in ("all", "validate"):
             outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
                                                      "--transcendental-factor", str(args.transcendental_factor)],
@@ -273,22 +302,29 @@ def main():
                 report_paths.append(accuracy)
         if args.mode == "validate":
             continue
+        if outside_fixed_table:
+            outcomes.append({"op": op.stem, "mode": "performance", "status": "skipped_outside_fixed_graph_table"})
+            print("  performance skipped: no calibrated fixed K", flush=True)
+            continue
         if not args.dry_run and not args.skip_accuracy_gate and not accuracy_ready(accuracy, golden, op, args, policy):
             outcomes.append({"op": op.stem, "mode": "performance", "status": "skipped_accuracy_gate"})
             print(f"  performance skipped: requires accuracy >= {args.accept_grade}", flush=True)
             continue
         if args.mode == "performance" and not args.dry_run and accuracy_matches(accuracy, golden, op, args, policy):
             report_paths.append(accuracy)
-        graph_options = ["--graph-target-us", str(args.graph_target_us),
-                         "--graph-max-repeats", str(args.graph_max_repeats),
-                         "--graph-memory-budget-mib", str(args.graph_memory_budget_mib)]
-        if args.graph_plan_dir:
-            graph_options += ["--graph-plan", str(args.graph_plan_dir.resolve() / args.device.replace(':', '_')
-                                                  / args.dtype / scope / (op.stem + ".json"))]
+        graph_options = []
+        if args.experimental_graph_options:
+            graph_options = ["--experimental-graph-options", "--graph-target-us", str(args.graph_target_us),
+                             "--graph-max-repeats", str(args.graph_max_repeats),
+                             "--graph-memory-budget-mib", str(args.graph_memory_budget_mib),
+                             "--warmup-seconds", str(args.warmup_seconds)]
+            if args.graph_repeats is not None:
+                graph_options += ["--graph-repeats", str(args.graph_repeats)]
+            if args.graph_plan_dir:
+                graph_options += ["--graph-plan", str(args.graph_plan_dir.resolve() / args.device.replace(':', '_')
+                                                      / args.dtype / scope / (op.stem + ".json"))]
         outcomes.append(run_child(target_args + graph_options + ["--mode", "performance", "--warmup", str(args.warmup),
                                                  "--iterations", str(args.iterations),
-                                                 "--graph-repeats", str(args.graph_repeats),
-                                                 "--warmup-seconds", str(args.warmup_seconds),
                                                  "--execution-mode", args.execution_mode,
                                                  "--graph-fallback", args.graph_fallback],
                                   performance, root / "logs" / "perf" / perf_target / (op.stem + ".log"),
@@ -303,7 +339,7 @@ def main():
                 "accept_grade": args.accept_grade,
                 "requested_execution_mode": args.execution_mode, "graph_fallback": args.graph_fallback,
                 "operator_list": str(args.operator_list) if args.operator_list else None,
-                "golden_dir": str(golden_root),
+                "golden_dir": None if use_inputs_without_golden else str(golden_root),
                 "stage_status_counts": dict(Counter(row["status"] for row in outcomes)), "outcomes": outcomes})
     if report_paths:
         # Use only files selected during this invocation, not stale results from older runs.
@@ -311,7 +347,8 @@ def main():
                         *map(str, report_paths), "--output", str(summary_dir / (args.mode + ".report.json")),
                         "--csv", str(summary_dir / (args.mode + ".report.csv"))], check=True)
     print(f"Results: {root}\nSummary: {summary_dir / (args.mode + '.summary.json')}")
-    return 0 if all(row["status"] in ("success", "reused") for row in outcomes) else 1
+    return 0 if all(row["status"] in ("success", "reused", "skipped_outside_fixed_graph_table")
+                    for row in outcomes) else 1
 
 
 if __name__ == "__main__":

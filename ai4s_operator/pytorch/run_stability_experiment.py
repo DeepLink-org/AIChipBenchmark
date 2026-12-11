@@ -289,7 +289,8 @@ def main():
                    "--file", str(SRC.parent / "operators" / (op["operator"] + ".py")),
                    "--mode", "performance", "--device", "cuda", "--dtype", "fp32", "--with-backward",
                    "--golden", str(root / "reference" / op["operator"]), "--seed", "42",
-                   "--warmup", str(warmup), "--iterations", str(iterations), "--graph-repeats", str(k),
+                   "--warmup", str(warmup), "--iterations", str(iterations),
+                   "--experimental-graph-options", "--graph-repeats", str(k),
                    "--warmup-seconds", str(seconds), "--execution-mode", "cuda_graph", "--graph-fallback", "error",
                    "--output", str(result_path)]
         command_file = directory / "command.json"

@@ -19,6 +19,7 @@ import torch
 from accuracy_grading import (compare_outputs, grade_cfg, is_pass, load_policy,
                                 resolve_fraction, tensor_leaves, worst_grade)
 from cuda_graph_runner import GraphExecution, GraphUnsupported
+from fixed_graph import case_fingerprint, check_fixed_graph_options, load_fixed_graph_table
 from graph_configuration import choose_repeats, load_plan, parse_repeats, save_plan
 
 DTYPES = {"fp32": torch.float32, "fp16": torch.float16,
@@ -411,7 +412,22 @@ def _prepare_performance_graph(args, device, model, inputs, metadata, grad_enabl
 def _run_graph_performance(args, device, policy, override):
     if override.get("comparison") == "statistical_required":
         raise GraphUnsupported("statistical/random operators require a graph-specific adapter")
-    model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    fixed = getattr(args, "fixed_graph_entry", None)
+    dtype = DTYPES[args.dtype]
+    if fixed and not args.golden:
+        model, inputs, case, metadata = prepare(args, torch.device("cpu"), dtype, quant_dtype=dtype)
+    else:
+        model, inputs, case, metadata = prepare(args, device, dtype)
+    if fixed:
+        if metadata is not None and metadata["seed"] != args.seed:
+            raise ValueError("golden seed differs from the calibrated fixed Graph case")
+        if case_fingerprint(case) != fixed["input_sha256"]:
+            raise ValueError("input or initial model state differs from the calibrated fixed Graph case")
+        if metadata is None:
+            metadata = {"case_id": fixed["case_id"], "seed": args.seed}
+            model = move_model(model, device, dtype)
+            inputs = map_tree(inputs, lambda tensor: convert_tensor(tensor.detach(), device, dtype))
+    del case
     grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
     try:
         graph, calibration = _prepare_performance_graph(args, device, model, inputs, metadata, grad_enabled)
@@ -461,6 +477,8 @@ def _run_graph_performance(args, device, policy, override):
     result["graph_preparation_warmup"] = 3
     result["graph_repeats"] = repeats
     result["requested_graph_repeats"] = getattr(args, "graph_repeats", 1)
+    if fixed:
+        result["fixed_graph_case_id"] = fixed["case_id"]
     if calibration:
         result["graph_calibration"] = calibration
     result["graph_buffer_layout"] = "independent_replicas" if repeats > 1 else "single"
@@ -553,9 +571,11 @@ def main():
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--graph-repeats", type=parse_repeats, default=1,
-                        help="executions per CUDA Graph: positive integer or auto (default: 1)")
-    parser.add_argument("--graph-plan", type=Path, help="reuse the same auto-selected K across rounds")
+    parser.add_argument("--experimental-graph-options", action="store_true",
+                        help="opt in to offline experiments outside the fixed Graph protocol")
+    parser.add_argument("--graph-repeats", type=parse_repeats,
+                        help="experimental executions per CUDA Graph: positive integer or auto")
+    parser.add_argument("--graph-plan", type=Path, help="reuse an experimental auto-selected K")
     parser.add_argument("--graph-target-us", type=float, default=1000.0)
     parser.add_argument("--graph-max-repeats", type=int, default=100)
     parser.add_argument("--graph-memory-budget-mib", type=float, default=8192.0,
@@ -574,8 +594,6 @@ def main():
     args = parser.parse_args()
     if args.atol is not None or args.rtol is not None:
         parser.error("use accuracy_policy.json for grading; --atol/--rtol have been retired")
-    if args.mode in ("validate", "performance") and args.golden is None:
-        parser.error("--golden is required in validate/performance mode")
     if args.iterations < 1 or args.warmup < 0:
         parser.error("iterations must be positive and warmup nonnegative")
     if not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0:
@@ -585,7 +603,7 @@ def main():
         parser.error("invalid graph calibration target or memory limits")
     if args.graph_plan and args.graph_repeats != "auto":
         parser.error("--graph-plan requires --graph-repeats auto")
-    if (args.graph_repeats != 1 or args.warmup_seconds > 0) and (
+    if (args.graph_repeats not in (None, 1) or args.warmup_seconds > 0) and (
             args.mode != "performance" or args.execution_mode != "cuda_graph" or args.device == "cpu"):
         parser.error("graph repeats / time warmup require CUDA Graph performance mode")
     args.file = args.file.resolve()
@@ -593,6 +611,15 @@ def main():
     device = torch.device(("cpu" if args.mode == "golden" else
                            ("cuda" if torch.cuda.is_available() else "cpu"))
                           if args.device == "auto" else args.device)
+    fixed_graph = (args.mode == "performance" and device.type == "cuda"
+                   and args.execution_mode == "cuda_graph" and not args.experimental_graph_options)
+    if not args.experimental_graph_options and (
+            args.graph_repeats not in (None, 1) or args.warmup_seconds > 0
+            or fixed_graph and args.graph_repeats is not None):
+        parser.error("manual Graph options require --experimental-graph-options")
+    if args.golden is None and (args.mode == "validate" or args.mode == "performance" and not fixed_graph):
+        parser.error("--golden is required for validation and performance outside the fixed Graph protocol")
+    args.graph_repeats = args.graph_repeats or 1
     policy = load_policy(args.policy)
     cfg = grade_cfg(policy)
     args.accept_grade = args.accept_grade or cfg["accept_grade"]
@@ -607,6 +634,16 @@ def main():
     try:
         if device.type not in ("cpu", "cuda"):
             raise ValueError("this runner currently supports CPU and CUDA-compatible backends")
+        if fixed_graph:
+            table = load_fixed_graph_table()
+            check_fixed_graph_options(args, table["profile"])
+            entry = table["cases"].get(args.file.stem)
+            if entry is None:
+                raise ValueError(f"{args.file.stem} has no calibrated fixed K")
+            if file_hash(args.file) != entry["source_sha256"]:
+                raise ValueError("operator source differs from the calibrated fixed Graph case")
+            args.fixed_graph_entry = entry
+            args.graph_repeats = entry["graph_repeats"]
         result = {"smoke": run_smoke, "golden": run_golden,
                   "validate": run_validate, "performance": run_performance}[args.mode](args, device, policy, override)
         exit_code = 0

@@ -2,25 +2,26 @@
 
 ## 性能执行方式：默认 CUDA Graph
 
-从 `ai4s_operator/pytorch/` 运行。GPU 性能测试默认使用 CUDA Graph，每次重放执行一次算子（K=1）。日常要测更稳定的组平均耗时时，用 `--graph-repeats auto`。下面复用已有 golden，只跑一轮性能。将 GPU 编号和 golden 目录改为实际值。
+从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 211 个 FP32 前向＋反向测例。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
   --mode performance --device cuda --dtype fp32 --with-backward \
-  --golden-dir results/batch/forward_backward/golden \
-  --skip-accuracy-gate --execution-mode cuda_graph --graph-repeats auto \
-  --warmup 20 --iterations 100 \
+  --skip-accuracy-gate \
   --output-dir "results/perf_$(date +%Y%m%d_%H%M%S)"
 ```
 
-需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。需要生成 golden 时，参见 [第 3 节第一步](#第一步批量生成对齐基准及梯度按-dtype)。
+每个测例在各 GPU 上使用相同的 K，先预热 20 次图重放，再用 CUDA Event 计时 100 次。每个样本取整图耗时除以 K。命令用 seed 42 重建输入和初始模型状态，并校验它们与标定测例一致。已有对应的 golden 时，也可以通过 `--golden-dir` 提供。
 
-- **自动 K** 根据单次重放的实测耗时及显存预算，选择一张图内的执行次数。正式预热重放 20 次图，随后计时 100 次图重放。每个样本用整图 Event 耗时除以 K。
-- **单次 Graph 或 Eager** 用 `--graph-repeats 1` 测单次图重放。测普通 PyTorch 执行时再加 `--execution-mode eager`。
-- **多轮固定 K** 时加 `--graph-plan-dir results/graph_plans`，各轮共用同一计划目录、GPU 和 golden，分别指定输出目录。单轮测量可以省略计划目录。更换用例、GPU 或软件版本时，使用新的计划目录。
-- **预热时长** 默认按重放次数控制。需要额外时长条件时，可加 `--warmup-seconds 0.5`，要求预热次数达标且累计 Event 耗时达到 0.5 秒。
+需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备失败记为 `unsupported_cuda_graph`，表外测例会明确提示缺少固定 K。测其他精度或只测前向时，可以选择 `--execution-mode eager` 并提供对应的 golden。
 
-Graph 准备阶段检查输出和梯度，失败记为 `unsupported_cuda_graph`。需要允许回退时可显式设置 `--graph-fallback eager`，并按结果中的实际 `execution_mode` 解读成绩。
+单算子用法：
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python benchmark_operator.py \
+  --file ../operators/CFConv.py --mode performance --device cuda --dtype fp32 \
+  --with-backward --output results/CFConv.performance.json
+```
 
 上述命令的批量结果：
 
@@ -326,7 +327,7 @@ summary 的 `stage_status_counts` 统计的是**阶段记录数**，不是去重
 
 ```bash
 python benchmark_batch.py --mode all \
-    --device cuda --dtype fp32 --accept-grade S \
+    --device cuda --dtype fp32 --accept-grade S --execution-mode eager \
     --output-dir results/batch
 ```
 
@@ -347,7 +348,7 @@ python benchmark_batch.py --mode validate \
     --output-dir results/batch_fp16
 
 python benchmark_batch.py --mode performance \
-    --device cuda --dtype fp16 --with-backward --accept-grade B \
+    --device cuda --dtype fp16 --with-backward --accept-grade B --execution-mode eager \
     --output-dir results/batch_fp16
 ```
 
@@ -528,4 +529,4 @@ results/batch_8gpu/
 └── multi_gpu.summary.json
 ```
 
-如果只测前向，可执行 `WITH_BACKWARD=0 bash run_multi_gpu_batch.sh ...`。如果 8 卡性能都要测试而不受精度等级门禁限制，可执行 `SKIP_ACCURACY_GATE=1 bash run_multi_gpu_batch.sh ...`。这是一种不同算子之间的任务并行，不是把同一个算子拆到 8 张卡上；详见总 README 的分布式边界说明。
+如果只测前向，可执行 `EXECUTION_MODE=eager WITH_BACKWARD=0 bash run_multi_gpu_batch.sh ...`。如果 8 卡性能都要测试而不受精度等级门禁限制，可执行 `SKIP_ACCURACY_GATE=1 bash run_multi_gpu_batch.sh ...`。这是一种不同算子之间的任务并行，不是把同一个算子拆到 8 张卡上；详见总 README 的分布式边界说明。
