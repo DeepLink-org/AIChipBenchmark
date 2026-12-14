@@ -7,10 +7,41 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from benchmark_batch import accuracy_ready, read_json, run_child, select_operators, write_json
+from benchmark_batch import accuracy_ready, main, read_json, run_child, select_operators, write_json
 
 
 class BatchTests(unittest.TestCase):
+
+    def test_validate_keeps_timing_only_in_accuracy_output(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            operators = root / "operators"
+            operators.mkdir()
+            (operators / "Example.py").write_text("import torch\n")
+            output = root / "results"
+            timing = {"execution_mode": "cuda_graph", "metrics": {"mean_time_us": 10}}
+
+            def validate_child(command, path, log, mode, op, args):
+                self.assertEqual(mode, "validate")
+                write_json(path, {"status": "success", "timing": timing})
+                return {"op": op.stem, "mode": mode, "status": "success"}
+
+            argv = ["benchmark_batch.py", "--mode", "validate", "--operator-dir", str(operators),
+                    "--output-dir", str(output), "--device", "cuda", "--execution-mode", "cuda_graph"]
+            with (patch("sys.argv", argv), patch("benchmark_batch.golden_ready", return_value=True),
+                  patch("benchmark_batch.run_child", side_effect=validate_child),
+                  patch("benchmark_batch.subprocess.run") as summarize, redirect_stdout(io.StringIO())):
+                self.assertEqual(main(), 0)
+
+            scope = output / "forward"
+            accuracy = scope / "accuracy/cuda/fp32/Example.json"
+            self.assertEqual(read_json(accuracy)["timing"], timing)
+            self.assertFalse((scope / "perf").exists())
+            summary = read_json(scope / "reports/cuda/fp32/validate.summary.json")
+            self.assertEqual([row["mode"] for row in summary["outcomes"]], ["validate"])
+            self.assertIn(str(accuracy), summarize.call_args.args[0])
+            self.assertFalse(any("/perf/" in arg for arg in summarize.call_args.args[0]))
+
     def test_unsupported_graph_status_survives_child_error(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

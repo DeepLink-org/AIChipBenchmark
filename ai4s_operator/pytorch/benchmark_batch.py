@@ -338,8 +338,8 @@ def main():
                                       "validate", op, args))
             if not args.dry_run:
                 report_paths.append(accuracy)
-                # Fixed and experimental Graph performance require their own replay protocol.
-                if ((args.mode == "validate" or execution != "cuda_graph" and args.accuracy_repeat == args.iterations)
+                # Reuse timing only in combined Eager runs. Validate-only runs write accuracy results.
+                if (args.mode == "all" and execution != "cuda_graph" and args.accuracy_repeat == args.iterations
                         and (outcomes[-1]["status"] == "success" or args.skip_accuracy_gate)
                         and _split_timing(accuracy, performance, execution)):
                     report_paths.append(performance)
