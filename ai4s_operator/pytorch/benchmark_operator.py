@@ -572,6 +572,11 @@ def _run_graph_performance(args, device, policy, override):
     fixed = getattr(args, "fixed_graph_entry", None)
     dtype = DTYPES[args.dtype]
     if fixed and not args.golden:
+        print("[fixed-graph] WARNING: regenerating the case from seed without --golden. "
+              "Regenerated tensors are torch-version-sensitive and may not reproduce the "
+              "calibrated fixed-K input fingerprint across environments; pass --golden to "
+              "replay the canonical saved case for cross-version reproducibility.",
+              file=sys.stderr, flush=True)
         model, inputs, case, metadata = prepare(args, torch.device("cpu"), dtype, quant_dtype=dtype)
     else:
         model, inputs, case, metadata = prepare(args, device, dtype)
@@ -579,7 +584,11 @@ def _run_graph_performance(args, device, policy, override):
         if metadata is not None and metadata["seed"] != args.seed:
             raise ValueError("golden seed differs from the calibrated fixed Graph case")
         if case_fingerprint(case) != fixed["input_sha256"]:
-            raise ValueError("input or initial model state differs from the calibrated fixed Graph case")
+            raise ValueError(
+                "input or initial model state differs from the calibrated fixed Graph case; "
+                "this usually means the runtime torch version differs from the calibration "
+                "environment (regenerated tensors are version-sensitive). Replay the canonical "
+                "golden case with --golden to reproduce the calibrated input exactly.")
         if metadata is None:
             metadata = {"case_id": fixed["case_id"], "seed": args.seed}
             model = move_model(model, device, dtype)
