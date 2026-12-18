@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import random
 import statistics
 import sys
@@ -18,6 +19,8 @@ import torch
 from accuracy_grading import (compare_outputs, grade_cfg, is_pass, load_policy,
                                 resolve_fraction, tensor_leaves, worst_grade)
 from cuda_graph_runner import GraphExecution, GraphUnsupported
+from fixed_graph import case_fingerprint, check_fixed_graph_options, load_fixed_graph_table
+from graph_configuration import choose_repeats, load_plan, parse_repeats, save_plan
 
 DTYPES = {"fp32": torch.float32, "fp16": torch.float16,
           "bf16": torch.bfloat16, "fp64": torch.float64, "native": None}
@@ -154,25 +157,42 @@ def fresh_inputs(inputs, backward=False):
     return leaves, arguments
 
 
-def execute(model, inputs, args, override):
+def reset_eager(model, inputs, args):
     leaves, arguments = fresh_inputs(inputs, args.with_backward)
     if hasattr(model, "previous_re"):
         model.previous_re = None
     model.zero_grad(set_to_none=True)
-    with torch.set_grad_enabled(args.with_backward or override.get("requires_autograd_forward", False)):
+    return leaves, arguments
+
+
+def forward_backward(model, arguments, with_backward, grad_enabled):
+    with torch.set_grad_enabled(grad_enabled):
         output = model(*arguments)
-        if args.with_backward:
+        if with_backward:
             tensors = [t for t in tensor_leaves(output).values() if t.requires_grad]
             if not tensors:
                 raise ValueError("backward requested but output has no differentiable tensor")
             torch.autograd.backward(tensors, [torch.ones_like(t) for t in tensors])
-    gradients = {
-        "inputs": {name: cpu_copy(t.grad) if t.grad is not None else None
-                   for name, t in tensor_leaves(leaves, "input").items()},
-        "parameters": {name: cpu_copy(p.grad) if p.grad is not None else None
-                       for name, p in model.named_parameters()},
-    } if args.with_backward else None
+    return output
+
+
+def collect_gradients(model, leaves):
+    return cpu_copy({"inputs": {name: t.grad for name, t in tensor_leaves(leaves, "input").items()},
+                     "parameters": {name: p.grad for name, p in model.named_parameters()}})
+
+
+def execute(model, inputs, args, override):
+    leaves, arguments = reset_eager(model, inputs, args)
+    grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
+    output = forward_backward(model, arguments, args.with_backward, grad_enabled)
+    gradients = collect_gradients(model, leaves) if args.with_backward else None
     return output, gradients
+
+
+def configure_compilation(model, execution_mode):
+    if execution_mode in ("compile", "compile_cudagraph"):
+        mode = "reduce-overhead" if execution_mode == "compile_cudagraph" else "default"
+        model.forward = torch.compile(model.forward, mode=mode)
 
 
 def base_result(args, device, policy):
@@ -243,11 +263,9 @@ def run_validate(args, device, policy, override):
         return {**base_result(args, device, policy), "status": "needs_statistical_test",
                 "reason": "random sampling requires a distribution-specific test, not elementwise comparison"}
     model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
-    exec_mode = getattr(args, "execution_mode", "eager")
-    if exec_mode in ("compile", "compile_cudagraph"):
-        # inductor lowers to generated kernels; reduce-overhead additionally wraps
-        # them in CUDA graphs, which is why compile and graph are separate dimensions.
-        model = torch.compile(model, mode="reduce-overhead" if exec_mode == "compile_cudagraph" else "default")
+    requested = getattr(args, "execution_mode", "eager")
+    exec_mode = "eager" if device.type == "cpu" and requested == "cuda_graph" else requested
+    configure_compilation(model, exec_mode)
     if metadata["reference_device"] != "cpu" or metadata["reference_dtype"] != "float64":
         raise ValueError("reference must be generated on CPU with FP64")
     if metadata.get("target_dtype") not in (None, NAMES[args.dtype]):
@@ -265,70 +283,48 @@ def run_validate(args, device, policy, override):
         _start_ev = torch.cuda.Event(enable_timing=True)
         _end_ev = torch.cuda.Event(enable_timing=True)
 
-    # cuda_graph is explicit opt-in: capture failure raises, never falls back, so the
-    # reported execution_mode always matches what actually ran.
+    grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
     graph = None
-    if exec_mode == "cuda_graph" and device.type == "cuda":
+    if exec_mode == "cuda_graph":
         try:
-            graph = GraphExecution(model, inputs, args.with_backward,
-                                   args.with_backward or override.get("requires_autograd_forward", False),
+            graph = GraphExecution(model, inputs, args.with_backward, grad_enabled,
                                    fresh_inputs, tensor_leaves)
+        except (GraphUnsupported, torch.cuda.OutOfMemoryError):
+            raise
         except RuntimeError as exc:
             raise GraphUnsupported(f"CUDA graph setup failed: {exc}") from exc
 
-    def _graph_outputs():
-        grads = {
-            "inputs": {name: cpu_copy(tt.grad) if tt.grad is not None else None
-                       for name, tt in tensor_leaves(graph.leaves, "input").items()},
-            "parameters": {name: cpu_copy(pp.grad) if pp.grad is not None else None
-                           for name, pp in model.named_parameters()},
-        } if args.with_backward else None
-        return graph.output, grads
-
-    # Graded validation always executes eagerly: graph replay adds its own numeric
-    # variation on top of the operator's, and capture success differs per chip, which
-    # would make the same operator land on different case keys across chips.
-    def _run_without_compare():
+    def _timed_run():
+        stream = None
         if graph is not None:
-            graph.reset()
-        _stream = graph.stream if graph is not None else torch.cuda.current_stream(device)
-        synchronize(device)
-        _w0 = time.perf_counter()
-        if device.type == "cuda":
-            _start_ev.record(_stream)
-        if graph is not None:
-            graph.replay()
+            stream = graph.stream
+            with torch.cuda.stream(stream):
+                graph.reset()
+            leaves = graph.leaves
         else:
-            execute(model, inputs, args, override)
-        if device.type == "cuda":
-            _end_ev.record(_stream)
+            leaves, arguments = reset_eager(model, inputs, args)
+            if device.type == "cuda":
+                stream = torch.cuda.current_stream(device)
         synchronize(device)
-        _w = (time.perf_counter() - _w0) * 1e6
-        timings.append(_start_ev.elapsed_time(_end_ev) * 1000 if device.type == "cuda" else _w)
-        wall_timings.append(_w)
+        wall_start = time.perf_counter()
+        if stream is not None:
+            _start_ev.record(stream)
+        if graph is not None:
+            with torch.cuda.stream(stream):
+                graph.replay()
+            output = graph.output
+        else:
+            output = forward_backward(model, arguments, args.with_backward, grad_enabled)
+        if stream is not None:
+            _end_ev.record(stream)
+        synchronize(device)
+        wall_us = (time.perf_counter() - wall_start) * 1e6
+        timings.append(_start_ev.elapsed_time(_end_ev) * 1000 if stream is not None else wall_us)
+        wall_timings.append(wall_us)
+        return output, leaves
 
     def _one_run():
-        # Time the same execution that is graded, so accuracy and latency come
-        # from one batch of runs instead of two separate passes. Comparison sits
-        # outside the timed region and never pollutes the measurement.
-        if graph is not None:
-            graph.reset()
-        _stream = graph.stream if graph is not None else torch.cuda.current_stream(device)
-        synchronize(device)
-        _wall0 = time.perf_counter()
-        if device.type == "cuda":
-            _start_ev.record(_stream)
-        if graph is not None:
-            graph.replay()
-            output, gradients = _graph_outputs()
-        else:
-            output, gradients = execute(model, inputs, args, override)
-        if device.type == "cuda":
-            _end_ev.record(_stream)
-        synchronize(device)
-        _wall = (time.perf_counter() - _wall0) * 1e6
-        _elapsed = _start_ev.elapsed_time(_end_ev) * 1000 if device.type == "cuda" else _wall
-        timings.append(_elapsed); wall_timings.append(_wall)
+        output, leaves = _timed_run()
         evaluation = compare_outputs(output, expected_outputs, args.dtype,
                                      policy, args.transcendental_factor, side="forward", atol_scale=atol_scale)
         res = {**base_result(args, device, policy), **evaluation, "status": "success",
@@ -337,6 +333,7 @@ def run_validate(args, device, policy, override):
                "transcendental_factor": args.transcendental_factor,
                "output_dtypes": {k: str(t.dtype) for k, t in tensor_leaves(output).items()}}
         if args.with_backward:
+            gradients = collect_gradients(model, leaves)
             gradient_result = compare_outputs(gradients, expected_grads, args.dtype, policy,
                                               args.transcendental_factor, side="gradient", atol_scale=atol_scale)
             res["gradient_evaluation"] = gradient_result
@@ -346,8 +343,11 @@ def run_validate(args, device, policy, override):
 
     warmup = max(0, int(getattr(args, "warmup", 0) or 0))
     for _ in range(warmup):
-        _one_run()
-    timings.clear(); wall_timings.clear()
+        _timed_run()
+    timings.clear()
+    wall_timings.clear()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     # Adaptive comparison: execution always runs `repeat` times because timing needs
     # every sample, but the expensive golden comparison stops early once the grade is
     # settled. Operators whose repeats disagree are compared in full.
@@ -356,7 +356,7 @@ def run_validate(args, device, policy, override):
     settled = False
     for _i in range(repeat):
         if settled:
-            _run_without_compare()
+            _timed_run()
             continue
         res = _one_run()
         runs.append(res)
@@ -415,6 +415,8 @@ def run_validate(args, device, policy, override):
             "warmup": warmup, "iterations": len(timings),
             "timing_method": "cuda_event" if device.type == "cuda" else "cpu_perf_counter",
             "execution_mode": exec_mode,
+            "requested_execution_mode": requested,
+            "grad_enabled": grad_enabled,
             "timing_scope": ("Model.forward+backward" if args.with_backward else "Model.forward")
                             + (".compile" if exec_mode in ("compile", "compile_cudagraph") else "")
                             + (".graph_replay" if exec_mode in ("cuda_graph", "compile_cudagraph") else ""),
@@ -445,6 +447,9 @@ def synchronize(device):
 
 def _run_eager_performance(args, device, policy, override):
     model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    requested = args.execution_mode
+    execution = "eager" if requested == "cuda_graph" else requested
+    configure_compilation(model, execution)
     grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
     samples, wall_samples = [], []
     if device.type == "cuda":
@@ -452,34 +457,24 @@ def _run_eager_performance(args, device, policy, override):
         end_event = torch.cuda.Event(enable_timing=True)
     for iteration in range(args.warmup + args.iterations):
         # Copies, state reset and zero_grad are outside the timed region.
-        leaves, arguments = fresh_inputs(inputs, args.with_backward)
-        model.zero_grad(set_to_none=True)
-        if hasattr(model, "previous_re"):
-            model.previous_re = None
+        leaves, arguments = reset_eager(model, inputs, args)
         synchronize(device)
         if device.type == "cuda" and iteration == args.warmup:
             torch.cuda.reset_peak_memory_stats(device)
-        with torch.set_grad_enabled(grad_enabled):
-            wall_start = time.perf_counter()
-            if device.type == "cuda":
-                start_event.record(torch.cuda.current_stream(device))
-            output = model(*arguments)
-            if args.with_backward:
-                tensors = [t for t in tensor_leaves(output).values() if t.requires_grad]
-                if not tensors:
-                    raise ValueError("backward requested but output has no differentiable tensor")
-                torch.autograd.backward(tensors, [torch.ones_like(t) for t in tensors])
-                del tensors
-            if device.type == "cuda":
-                end_event.record(torch.cuda.current_stream(device))
-            synchronize(device)
-            wall_us = (time.perf_counter() - wall_start) * 1e6
-            elapsed_us = start_event.elapsed_time(end_event) * 1000 if device.type == "cuda" else wall_us
+        wall_start = time.perf_counter()
+        if device.type == "cuda":
+            start_event.record(torch.cuda.current_stream(device))
+        output = forward_backward(model, arguments, args.with_backward, grad_enabled)
+        if device.type == "cuda":
+            end_event.record(torch.cuda.current_stream(device))
+        synchronize(device)
+        wall_us = (time.perf_counter() - wall_start) * 1e6
+        elapsed_us = start_event.elapsed_time(end_event) * 1000 if device.type == "cuda" else wall_us
         if iteration >= args.warmup:
             samples.append(elapsed_us)
             wall_samples.append(wall_us)
         del output, arguments, leaves
-    return performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, "eager")
+    return performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, execution)
 
 
 def performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, execution_mode):
@@ -494,7 +489,8 @@ def performance_result(args, device, policy, metadata, grad_enabled, samples, wa
               "execution_mode": execution_mode,
               "timing_method": "cuda_event" if device.type == "cuda" else "cpu_perf_counter",
               "timing_scope": ("Model.forward+backward" if args.with_backward else "Model.forward")
-                              + (".graph_replay" if execution_mode == "cuda_graph" else ""),
+                              + (".compile" if execution_mode in ("compile", "compile_cudagraph") else "")
+                              + (".graph_replay" if execution_mode in ("cuda_graph", "compile_cudagraph") else ""),
               "samples": {"device_elapsed_us": samples, "wall_us": wall_samples},
               "metrics": {"kernel_time_us": statistics.median(samples),
                           "device_elapsed_median_us": statistics.median(samples),
@@ -509,24 +505,125 @@ def performance_result(args, device, policy, metadata, grad_enabled, samples, wa
     return result
 
 
+def _prepare_performance_graph(args, device, model, inputs, metadata, grad_enabled):
+    requested = getattr(args, "graph_repeats", 1)
+    calibration = None
+    plan = getattr(args, "graph_plan", None)
+    if requested != "auto":
+        return GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves,
+                              repeats=int(requested)), None
+    target = getattr(args, "graph_target_us", 1000.0)
+    maximum = getattr(args, "graph_max_repeats", 100)
+    budget = getattr(args, "graph_memory_budget_mib", 8192.0)
+    props = torch.cuda.get_device_properties(device)
+    configuration = {"op": args.file.stem, "case_id": metadata["case_id"], "dtype": args.dtype,
+                     "with_backward": args.with_backward, "grad_enabled": grad_enabled,
+                     "operator_source_sha256": metadata["source_sha256"],
+                     "torch_version": str(torch.__version__), "cuda_version": torch.version.cuda,
+                     "gpu_uuid": str(getattr(props, "uuid", os.environ.get("CUDA_VISIBLE_DEVICES", str(device)))),
+                     "graph_runner_sha256": file_hash(Path(__file__).with_name("cuda_graph_runner.py")),
+                     "configuration_code_sha256": file_hash(Path(__file__).with_name("graph_configuration.py")),
+                     "target_us": target, "max_repeats": maximum, "memory_budget_mib": budget}
+    cached = load_plan(plan, configuration) if plan else None
+    if cached:
+        graph = GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves,
+                               repeats=cached["graph_repeats"])
+        return graph, {**cached, "plan_reused": True, "plan_file": str(plan)}
+    begun = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats(device)
+    graph = GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves)
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    probes = []
+    with torch.cuda.stream(graph.stream):
+        for i in range(40):
+            graph.reset()
+            synchronize(device)
+            start.record(graph.stream)
+            graph.replay()
+            end.record(graph.stream)
+            synchronize(device)
+            if i >= 20:
+                probes.append(start.elapsed_time(end) * 1000)
+        graph.reset()
+    synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device)
+    free, _ = torch.cuda.mem_get_info(device)
+    calibration = choose_repeats(probes, target, maximum, peak, free, budget)
+    k = calibration["graph_repeats"]
+    if k > 1:
+        # The single graph has restored all initial state. Release its private
+        # pool and gradients before allocating replicas for the final graph.
+        model.zero_grad(set_to_none=True)
+        del graph
+        gc.collect()
+        synchronize(device)
+        graph = GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves,
+                               repeats=k)
+    calibration.update(calibration_wall_ms=(time.perf_counter() - begun) * 1000,
+                       plan_reused=False, plan_file=str(plan) if plan else None)
+    if plan:
+        save_plan(plan, configuration, calibration)
+    return graph, calibration
+
+
 def _run_graph_performance(args, device, policy, override):
     if override.get("comparison") == "statistical_required":
         raise GraphUnsupported("statistical/random operators require a graph-specific adapter")
-    model, inputs, _, metadata = prepare(args, device, DTYPES[args.dtype])
+    fixed = getattr(args, "fixed_graph_entry", None)
+    dtype = DTYPES[args.dtype]
+    if fixed and not args.golden:
+        print("[fixed-graph] WARNING: regenerating the case from seed without --golden. "
+              "Regenerated tensors are torch-version-sensitive and may not reproduce the "
+              "calibrated fixed-K input fingerprint across environments; pass --golden to "
+              "replay the canonical saved case for cross-version reproducibility.",
+              file=sys.stderr, flush=True)
+        model, inputs, case, metadata = prepare(args, torch.device("cpu"), dtype, quant_dtype=dtype)
+    else:
+        model, inputs, case, metadata = prepare(args, device, dtype)
+    if fixed:
+        if metadata is not None and metadata["seed"] != args.seed:
+            raise ValueError("golden seed differs from the calibrated fixed Graph case")
+        if case_fingerprint(case) != fixed["input_sha256"]:
+            raise ValueError(
+                "input or initial model state differs from the calibrated fixed Graph case; "
+                "this usually means the runtime torch version differs from the calibration "
+                "environment (regenerated tensors are version-sensitive). Replay the canonical "
+                "golden case with --golden to reproduce the calibrated input exactly.")
+        if metadata is None:
+            metadata = {"case_id": fixed["case_id"], "seed": args.seed}
+            model = move_model(model, device, dtype)
+            inputs = map_tree(inputs, lambda tensor: convert_tensor(tensor.detach(), device, dtype))
+    del case
     grad_enabled = args.with_backward or override.get("requires_autograd_forward", False)
     try:
-        graph = GraphExecution(model, inputs, args.with_backward, grad_enabled, fresh_inputs, tensor_leaves)
+        graph, calibration = _prepare_performance_graph(args, device, model, inputs, metadata, grad_enabled)
+        repeats = graph.repeats
     except (GraphUnsupported, torch.cuda.OutOfMemoryError):
         raise
     except RuntimeError as exc:
         raise GraphUnsupported(f"CUDA graph setup failed: {exc}") from exc
-    samples, wall_samples = [], []
+    samples, wall_samples, group_samples, group_wall_samples = [], [], [], []
+    warmup_seconds = getattr(args, "warmup_seconds", 0.0)
+    warmup_count, warmup_device_us = 0, 0.0
     start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     with torch.cuda.device(device), torch.cuda.stream(graph.stream):
-        for iteration in range(args.warmup + args.iterations):
+        warmup_started = time.perf_counter()
+        while warmup_count < args.warmup or warmup_device_us < warmup_seconds * 1e6:
             graph.reset()
             synchronize(device)
-            if iteration == args.warmup:
+            start.record(graph.stream)
+            graph.replay()
+            end.record(graph.stream)
+            synchronize(device)
+            warmup_device_us += start.elapsed_time(end) * 1000
+            warmup_count += 1
+            if time.perf_counter() - warmup_started > 120:
+                raise RuntimeError("warmup exceeded 120 seconds wall time; inspect shared-host load")
+        warmup_wall_seconds = time.perf_counter() - warmup_started
+        for iteration in range(args.iterations):
+            graph.reset()
+            synchronize(device)
+            if iteration == 0:
                 torch.cuda.reset_peak_memory_stats(device)
             wall_start = time.perf_counter()
             start.record(graph.stream)
@@ -534,19 +631,42 @@ def _run_graph_performance(args, device, policy, override):
             end.record(graph.stream)
             synchronize(device)
             wall_us = (time.perf_counter() - wall_start) * 1e6
-            if iteration >= args.warmup:
-                samples.append(start.elapsed_time(end) * 1000)
-                wall_samples.append(wall_us)
+            group_us = start.elapsed_time(end) * 1000
+            group_samples.append(group_us)
+            group_wall_samples.append(wall_us)
+            samples.append(group_us / repeats)
+            wall_samples.append(wall_us / repeats)
     result = performance_result(args, device, policy, metadata, grad_enabled, samples, wall_samples, "cuda_graph")
     result["graph_check"] = graph.check
     result["graph_capture_time_ms"] = graph.capture_time_ms
     result["graph_setup_time_ms"] = graph.setup_time_ms
     result["graph_preparation_warmup"] = 3
+    result["graph_repeats"] = repeats
+    result["requested_graph_repeats"] = getattr(args, "graph_repeats", 1)
+    if fixed:
+        result["fixed_graph_case_id"] = fixed["case_id"]
+    if calibration:
+        result["graph_calibration"] = calibration
+    result["graph_buffer_layout"] = "independent_replicas" if repeats > 1 else "single"
+    result["sample_unit"] = "group_average_per_execution" if repeats > 1 else "single_execution"
+    if repeats > 1:
+        result["timing_scope"] += ".independent_replicas.group_average"
+    result["warmup_seconds"] = warmup_seconds
+    result["warmup_actual_replays"] = warmup_count
+    result["warmup_actual_executions"] = warmup_count * repeats
+    result["warmup_device_seconds"] = warmup_device_us / 1e6
+    result["warmup_wall_seconds"] = warmup_wall_seconds
+    result["warmup_duration_basis"] = "sum_of_cuda_event_replay_durations"
+    result["samples"]["group_device_elapsed_us"] = group_samples
+    result["samples"]["group_wall_us"] = group_wall_samples
     return result
 
 
 def run_performance(args, device, policy, override):
     requested = args.execution_mode
+    if (getattr(args, "graph_repeats", 1) != 1 or getattr(args, "warmup_seconds", 0) > 0) and (
+            requested != "cuda_graph" or device.type != "cuda"):
+        raise ValueError("graph repeats / time warmup require CUDA Graph performance on CUDA")
     # CUDA device contexts select the correct GPU for capture and autograd.
     if device.type == "cuda":
         with torch.cuda.device(device):
@@ -555,21 +675,33 @@ def run_performance(args, device, policy, override):
 
 
 def _dispatch_performance(args, device, policy, override, requested):
-    # No silent fallback: an operator that cannot run the requested way fails, so a
-    # reported result always describes the execution path it claims. Capture success
-    # varies per chip, and falling back would put the same operator on different
-    # case keys across chips.
+    fallback_reason = None
     if requested == "cuda_graph" and device.type == "cuda":
-        result = _run_graph_performance(args, device, policy, override)
+        try:
+            result = _run_graph_performance(args, device, policy, override)
+        except GraphUnsupported as exc:
+            if args.graph_fallback != "eager":
+                raise
+            fallback_reason = str(exc)
     else:
         result = _run_eager_performance(args, device, policy, override)
+    if fallback_reason is not None:
+        # Release the failed capture and its traceback before creating a new model.
+        gc.collect()
+        synchronize(device)
+        result = _run_eager_performance(args, device, policy, override)
+        result["fallback_reason"] = fallback_reason
     result["requested_execution_mode"] = requested
+    result["graph_fallback"] = args.graph_fallback
     if args.baseline_result:
         baseline = json.loads(args.baseline_result.read_text())
         # Legacy performance files did not have execution_mode and were eager.
         baseline.setdefault("execution_mode", "eager")
         for key in ("op", "dtype", "case_id", "with_backward", "timing_method", "timing_scope", "grad_enabled", "execution_mode"):
             if baseline.get(key) != result.get(key):
+                raise ValueError(f"performance baseline mismatch: {key}")
+        for key, default in (("graph_repeats", 1), ("warmup_seconds", 0.0)):
+            if baseline.get(key, default) != result.get(key, default):
                 raise ValueError(f"performance baseline mismatch: {key}")
         if baseline.get("status") != "success" or not result["case_id"]:
             raise ValueError("efficiency requires a successful baseline and the same --golden case")
@@ -609,11 +741,19 @@ def main():
                              "(plus the grade distribution); 1 keeps single-shot behaviour")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
-    parser.add_argument("--execution-mode",
-                        choices=["eager", "cuda_graph", "compile", "compile_cudagraph"], default="eager",
-                        help="execution path (default: eager). cuda_graph / compile / compile_cudagraph "
-                             "are opt-in and fail rather than falling back, so a result always "
-                             "describes the path it claims")
+    parser.add_argument("--experimental-graph-options", action="store_true",
+                        help="opt in to offline experiments outside the fixed Graph protocol")
+    parser.add_argument("--graph-repeats", type=parse_repeats,
+                        help="experimental executions per CUDA Graph: positive integer or auto")
+    parser.add_argument("--graph-plan", type=Path, help="reuse an experimental auto-selected K")
+    parser.add_argument("--graph-target-us", type=float, default=1000.0)
+    parser.add_argument("--graph-max-repeats", type=int, default=100)
+    parser.add_argument("--graph-memory-budget-mib", type=float, default=8192.0,
+                        help="estimated budget for additional replicas; not an allocation guarantee")
+    parser.add_argument("--warmup-seconds", type=float, default=0.0,
+                        help="minimum cumulative GPU replay seconds, in addition to --warmup")
+    parser.add_argument("--execution-mode", choices=["eager", "cuda_graph", "compile", "compile_cudagraph"],
+                        help="execution path; defaults to CUDA Graph for GPU performance and eager for validation")
     parser.add_argument("--graph-fallback", choices=["error", "eager"], default="error",
                         help="explicit opt-in to eager fallback if graph setup/check is unsupported")
     parser.add_argument("--with-backward", action="store_true")
@@ -622,17 +762,39 @@ def main():
     parser.add_argument("--atol", type=float)
     parser.add_argument("--rtol", type=float)
     args = parser.parse_args()
+    args.execution_mode = args.execution_mode or ("cuda_graph" if args.mode == "performance" else "eager")
     if args.atol is not None or args.rtol is not None:
         parser.error("use accuracy_policy.json for grading; --atol/--rtol have been retired")
-    if args.mode in ("validate", "performance") and args.golden is None:
-        parser.error("--golden is required in validate/performance mode")
     if args.iterations < 1 or args.warmup < 0:
         parser.error("iterations must be positive and warmup nonnegative")
+    if args.accuracy_repeat < 1 or args.accuracy_probe < 1:
+        parser.error("accuracy repeat and probe must be positive")
+    if not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0:
+        parser.error("graph repeats must be positive and warmup seconds finite and nonnegative")
+    if (not math.isfinite(args.graph_target_us) or args.graph_target_us <= 0 or args.graph_max_repeats < 1
+            or not math.isfinite(args.graph_memory_budget_mib) or args.graph_memory_budget_mib <= 0):
+        parser.error("invalid graph calibration target or memory limits")
+    if args.graph_plan and args.graph_repeats != "auto":
+        parser.error("--graph-plan requires --graph-repeats auto")
+    if (args.graph_repeats not in (None, 1) or args.warmup_seconds > 0) and (
+            args.mode != "performance" or args.execution_mode != "cuda_graph" or args.device == "cpu"):
+        parser.error("graph repeats / time warmup require CUDA Graph performance mode")
     args.file = args.file.resolve()
     args.dtype = args.dtype or ("fp64" if args.mode == "golden" else "fp32")
     device = torch.device(("cpu" if args.mode == "golden" else
                            ("cuda" if torch.cuda.is_available() else "cpu"))
                           if args.device == "auto" else args.device)
+    if args.mode in ("validate", "performance") and args.execution_mode == "compile_cudagraph" and device.type != "cuda":
+        parser.error("compile_cudagraph requires CUDA")
+    fixed_graph = (args.mode == "performance" and device.type == "cuda"
+                   and args.execution_mode == "cuda_graph" and not args.experimental_graph_options)
+    if not args.experimental_graph_options and (
+            args.graph_repeats not in (None, 1) or args.warmup_seconds > 0
+            or fixed_graph and args.graph_repeats is not None):
+        parser.error("manual Graph options require --experimental-graph-options")
+    if args.golden is None and (args.mode == "validate" or args.mode == "performance" and not fixed_graph):
+        parser.error("--golden is required for validation and performance outside the fixed Graph protocol")
+    args.graph_repeats = args.graph_repeats or 1
     policy = load_policy(args.policy)
     cfg = grade_cfg(policy)
     args.accept_grade = args.accept_grade or cfg["accept_grade"]
@@ -647,8 +809,23 @@ def main():
     try:
         if device.type not in ("cpu", "cuda"):
             raise ValueError("this runner currently supports CPU and CUDA-compatible backends")
-        result = {"smoke": run_smoke, "golden": run_golden,
-                  "validate": run_validate, "performance": run_performance}[args.mode](args, device, policy, override)
+        if fixed_graph:
+            table = load_fixed_graph_table()
+            check_fixed_graph_options(args, table["profile"])
+            entry = table["cases"].get(args.file.stem)
+            if entry is None:
+                raise ValueError(f"{args.file.stem} has no calibrated fixed K")
+            if file_hash(args.file) != entry["source_sha256"]:
+                raise ValueError("operator source differs from the calibrated fixed Graph case")
+            args.fixed_graph_entry = entry
+            args.graph_repeats = entry["graph_repeats"]
+        run = {"smoke": run_smoke, "golden": run_golden,
+               "validate": run_validate, "performance": run_performance}[args.mode]
+        if args.mode == "validate" and device.type == "cuda":
+            with torch.cuda.device(device):
+                result = run(args, device, policy, override)
+        else:
+            result = run(args, device, policy, override)
         exit_code = 0
         if result.get("status") in ("needs_statistical_test", "not_evaluated"):
             exit_code = 3
@@ -660,7 +837,8 @@ def main():
                   "error_type": type(exc).__name__, "error": str(exc)}
         if args.mode == "performance":
             result.update(requested_execution_mode=args.execution_mode, graph_fallback=args.graph_fallback,
-                          execution_mode=None)
+                          execution_mode=None, requested_graph_repeats=args.graph_repeats,
+                          requested_warmup_seconds=args.warmup_seconds)
         exit_code = 1
     if args.mode != "golden":
         write_json(args.output, result)

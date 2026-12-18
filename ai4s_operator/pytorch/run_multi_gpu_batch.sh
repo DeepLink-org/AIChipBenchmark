@@ -12,7 +12,7 @@ WITH_BACKWARD="${WITH_BACKWARD:-1}"
 SKIP_ACCURACY_GATE="${SKIP_ACCURACY_GATE:-0}"
 SKIP_GOLDEN="${SKIP_GOLDEN:-0}"
 GOLDEN_DIR="${GOLDEN_DIR:-}"
-EXECUTION_MODE="${EXECUTION_MODE:-eager}"
+EXECUTION_MODE="${EXECUTION_MODE:-cuda_graph}"
 ACCURACY_REPEAT="${ACCURACY_REPEAT:-1}"
 ACCURACY_PROBE="${ACCURACY_PROBE:-10}"
 WARMUP="${WARMUP:-20}"
@@ -130,24 +130,27 @@ else
     echo "Reusing CPU FP64 golden from ${GOLDEN_DIR}"
 fi
 
+worker_mode=validate
+iterations="${ACCURACY_REPEAT}"
+if [ "${EXECUTION_MODE}" = "cuda_graph" ]; then
+    worker_mode=all
+    iterations=100
+fi
+
 run_gpu_worker() {
-    local shard_dir="$1" worker_output="$2" phase worker_status=0
+    local shard_dir="$1" worker_output="$2"
     local -a command
-    # Single pass: the graded run times the same executions and batch splits the
-    # timing into the perf JSON, so no separate performance phase is needed.
-    for phase in validate; do
-        command=(python "${SCRIPT_DIR}/benchmark_batch.py"
-            --operator-dir "${shard_dir}" --mode "${phase}"
-            --device cuda --dtype "${DTYPE}" --accept-grade "${ACCEPT_GRADE}"
-            --accuracy-repeat "${ACCURACY_REPEAT}" --accuracy-probe "${ACCURACY_PROBE}"
-            --warmup "${WARMUP}" --iterations "${ACCURACY_REPEAT}" --output-dir "${worker_output}"
-            --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
-            "${backward_args[@]}")
-        if [ "${SKIP_GOLDEN}" = "1" ]; then command+=(--golden-dir "${GOLDEN_DIR}"); fi
-        if [ "${SKIP_ACCURACY_GATE}" = "1" ]; then command+=(--skip-accuracy-gate); fi
-        "${command[@]}" || worker_status=1
-    done
-    return "${worker_status}"
+    command=(python "${SCRIPT_DIR}/benchmark_batch.py"
+        --operator-dir "${shard_dir}" --mode "${worker_mode}"
+        --device cuda --dtype "${DTYPE}" --accept-grade "${ACCEPT_GRADE}"
+        --accuracy-repeat "${ACCURACY_REPEAT}" --accuracy-probe "${ACCURACY_PROBE}"
+        --warmup "${WARMUP}" --iterations "${iterations}" --output-dir "${worker_output}"
+        --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
+        "${backward_args[@]}")
+    if [ "${worker_mode}" = "all" ]; then command+=(--skip-golden); fi
+    if [ "${SKIP_GOLDEN}" = "1" ]; then command+=(--golden-dir "${GOLDEN_DIR}"); fi
+    if [ "${SKIP_ACCURACY_GATE}" = "1" ]; then command+=(--skip-accuracy-gate); fi
+    "${command[@]}"
 }
 
 pids=()
@@ -160,12 +163,9 @@ for shard_dir in "${SHARD_ROOT}"/*; do
     report_dir="${worker_output}/${scope}/reports/cuda/${DTYPE}"
     # Remove only generated phase reports that this invocation is about to replace.
     # Old per-operator measurements remain on disk but cannot enter this run's report.
-    for phase in validate performance; do
-        phase_report_dir="${report_dir}"
-        if [ "${phase}" = "performance" ]; then phase_report_dir="${report_dir}/${EXECUTION_MODE}"; fi
-        rm -f "${phase_report_dir}/${phase}.summary.json" "${phase_report_dir}/${phase}.report.json" "${phase_report_dir}/${phase}.report.csv"
-        worker_reports+=("${phase_report_dir}/${phase}.report.json")
-    done
+    if [ "${worker_mode}" = "all" ]; then report_dir="${report_dir}/${EXECUTION_MODE}"; fi
+    rm -f "${report_dir}/${worker_mode}.summary.json" "${report_dir}/${worker_mode}.report.json" "${report_dir}/${worker_mode}.report.csv"
+    worker_reports+=("${report_dir}/${worker_mode}.report.json")
     echo "[GPU ${card}] ${shard_dir} -> ${worker_output}"
     CUDA_VISIBLE_DEVICES="${card}" PYTHONUNBUFFERED=1 run_gpu_worker "${shard_dir}" "${worker_output}" \
         > "${OUTPUT_DIR}/logs/worker_gpu_${card}.log" 2>&1 &

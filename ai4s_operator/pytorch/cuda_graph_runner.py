@@ -1,6 +1,7 @@
 """Fixed-buffer CUDA Graph execution; preparation and checks are not timed."""
 from __future__ import annotations
 
+import copy
 import time
 import torch
 
@@ -10,7 +11,7 @@ class GraphUnsupported(RuntimeError):
 
 
 class GraphExecution:
-    def __init__(self, model, inputs, backward, grad_enabled, fresh_inputs, tensor_leaves):
+    def _init_slot(self, model, inputs, backward, grad_enabled, tensor_leaves):
         self.model, self.inputs = model, inputs
         self.backward, self.grad_enabled = backward, grad_enabled
         self.tensor_leaves = tensor_leaves
@@ -24,35 +25,54 @@ class GraphExecution:
         self._state = self._model_tensors()
         self._initial = {k: t.detach().clone() for k, t in self._state.items()}
         self._python = self._python_state()
+
+    def __init__(self, model, inputs, backward, grad_enabled, fresh_inputs, tensor_leaves,
+                 repeats=1):
+        if repeats < 1:
+            raise ValueError("graph repeats must be positive")
+        self._init_slot(model, inputs, backward, grad_enabled, tensor_leaves)
         self.stream = torch.cuda.Stream(device=next(iter(tensor_leaves(inputs).values())).device)
         self.stream.wait_stream(torch.cuda.current_stream())
         self.graph = None
         started = time.perf_counter()
+        self.repeats = repeats
+        self.slots = [self]
+        references = []
+        # Independent replicas keep every execution's inputs, mutable model state
+        # and gradient destinations separate. All restoration remains OUTSIDE the
+        # measured graph. K>1 therefore changes the working set; it measures a
+        # group-average cost, not the distribution of isolated-call latencies.
+        with torch.cuda.stream(self.stream):
+            for _ in range(repeats - 1):
+                slot = GraphExecution.__new__(GraphExecution)
+                slot._init_slot(copy.deepcopy(model), inputs, backward, grad_enabled, tensor_leaves)
+                self.slots.append(slot)
         # All forward/backward preparation uses the capture stream, including
         # non-leaf input copies, to avoid autograd cross-stream dependencies.
         with torch.cuda.stream(self.stream), torch.set_grad_enabled(grad_enabled):
-            for _ in range(3):
-                self.leaves, self.arguments = fresh_inputs(inputs, backward)
-                self.reset(capturing=True)
-                self.output = self._step()
-                self._check_state()
-            self.leaves, self.arguments = fresh_inputs(inputs, backward)
-            self.reset(capturing=True)
-            self.output = self._step()
-            reference = self._snapshot()
-            # In-place operations can replace a non-leaf input's grad_fn with
-            # a history whose saved tensors were freed by backward. Build a
-            # fresh autograd history for capture, then keep its storage fixed.
-            self.leaves, self.arguments = fresh_inputs(inputs, backward)
-            self.reset(capturing=True)
+            for slot in self.slots:
+                for _ in range(3):
+                    slot.leaves, slot.arguments = fresh_inputs(inputs, backward)
+                    slot._reset_slot(capturing=True)
+                    slot.output = slot._step()
+                    slot._check_state()
+                slot.leaves, slot.arguments = fresh_inputs(inputs, backward)
+                slot._reset_slot(capturing=True)
+                slot.output = slot._step()
+                references.append(slot._snapshot())
+                # A fresh history is required after an in-place/backward pass.
+                slot.leaves, slot.arguments = fresh_inputs(inputs, backward)
+                slot._reset_slot(capturing=True)
         self.stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
         capture_started = time.perf_counter()
         with torch.cuda.graph(self.graph, stream=self.stream), torch.set_grad_enabled(grad_enabled):
-            self.output = self._step()
+            for slot in self.slots:
+                slot.output = slot._step()
         self.stream.synchronize()
         self.capture_time_ms = (time.perf_counter() - capture_started) * 1000
-        self._check_state()
+        for slot in self.slots:
+            slot._check_state()
         # Check two independent replays: catches accumulating gradients, modified
         # inputs/buffers and incorrect reuse that a single replay can miss.
         dtype = next((t.dtype for t in tensor_leaves(self.output).values() if t.is_floating_point()), torch.float32)
@@ -62,22 +82,24 @@ class GraphExecution:
             for _ in range(2):
                 self.reset()
                 self.graph.replay()
-                actual = self._snapshot()
-                if actual.keys() != reference.keys():
-                    raise GraphUnsupported("graph/eager output or gradient structure differs")
-                for key, expected in reference.items():
-                    observed = actual[key]
-                    if observed.shape != expected.shape or observed.dtype != expected.dtype:
-                        raise GraphUnsupported(f"graph/eager tensor metadata differs: {key}")
-                    if expected.is_floating_point() or expected.is_complex():
-                        matches = torch.allclose(observed, expected, atol=atol, rtol=rtol, equal_nan=False)
-                    else:
-                        matches = torch.equal(observed, expected)
-                    if not matches:
-                        raise GraphUnsupported(f"graph/eager output or gradient check failed: {key}")
+                for index, (slot, reference) in enumerate(zip(self.slots, references)):
+                    actual = slot._snapshot()
+                    if actual.keys() != reference.keys():
+                        raise GraphUnsupported("graph/eager output or gradient structure differs")
+                    for key, expected in reference.items():
+                        observed = actual[key]
+                        if observed.shape != expected.shape or observed.dtype != expected.dtype:
+                            raise GraphUnsupported(f"graph/eager tensor metadata differs: {index}:{key}")
+                        if expected.is_floating_point() or expected.is_complex():
+                            matches = torch.allclose(observed, expected, atol=atol, rtol=rtol, equal_nan=False)
+                        else:
+                            matches = torch.equal(observed, expected)
+                        if not matches:
+                            raise GraphUnsupported(f"graph/eager output or gradient check failed: {index}:{key}")
         self.stream.synchronize()
         self.setup_time_ms = (time.perf_counter() - started) * 1000
-        self.check = {"status": "passed", "replays": 2, "atol": atol, "rtol": rtol,
+        self.check = {"status": "passed", "replays": 2, "executions_per_replay": repeats,
+                      "independent_replicas": repeats > 1, "atol": atol, "rtol": rtol,
                       "reference": "same-device eager (not CPU FP64 accuracy grading)"}
 
     def _model_tensors(self):
@@ -103,6 +125,10 @@ class GraphExecution:
             raise GraphUnsupported("model mutates Python state; a graph-specific adapter is required")
 
     def reset(self, capturing=False):
+        for slot in self.slots:
+            slot._reset_slot(capturing=capturing)
+
+    def _reset_slot(self, capturing=False):
         # Restore in-place inputs and model buffers BEFORE the timed region.
         # Never set captured grad references to None after capture: the graph
         # writes fixed gradient buffers allocated by its first backward pass.

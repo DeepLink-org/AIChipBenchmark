@@ -2,60 +2,40 @@
 
 ## 性能执行方式：默认 CUDA Graph
 
-GPU **performance** 阶段默认 `--execution-mode cuda_graph`，不调用 `torch.compile`。
-CPU 性能始终使用 Eager；golden、smoke 和 validate 的计算方式不变。
+从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 211 个 FP32 前向＋反向测例。
 
 ```bash
-# 在 2999 的 test_xiaoyu 容器内，跳过精度门禁测性能
-cd /workspace/AIChipBenchmark/ai4s_operator/pytorch
-CUDA_VISIBLE_DEVICES=7 python benchmark_batch.py \
-  --mode all --device cuda --dtype fp32 --with-backward \
-  --skip-accuracy-gate --warmup 20 --iterations 100 \
-  --execution-mode cuda_graph --output-dir results/graph_batch
-
-# 原来的 Eager 计时：在上面命令中改为
-# --execution-mode eager
+CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
+  --mode performance --device cuda --dtype fp32 --with-backward \
+  --skip-accuracy-gate \
+  --output-dir "results/perf_$(date +%Y%m%d_%H%M%S)"
 ```
 
-Graph 使用固定 GPU 缓冲区。计时前先预热捕获所需路径（3 次），生成同设备 Eager 参考、
-捕获前向及可选反向，再连续检查 2 次独立重放的输出和输入/参数梯度。
-检查容差用于发现重放错误，不等同于 CPU FP64 的 S/A/B 精度等级。
-每次重放前，在计时区间外恢复输入、参数/缓冲区并清理固定梯度缓冲区，
-以避免原地修改及梯度累积。随后按 `--warmup` 丢弃预热重放，并保存 `--iterations` 次测量。
+每个测例在各 GPU 上使用相同的 K，先预热 20 次图重放，再用 CUDA Event 计时 100 次。每个样本取整图耗时除以 K。命令用 seed 42 重建输入和初始模型状态，并校验它们与标定测例一致。已有对应的 golden 时，也可以通过 `--golden-dir` 提供。
 
-捕获、检查、数据恢复均不计入重放耗时；分别记录 `graph_capture_time_ms`、
-`graph_setup_time_ms`。Graph 仍测 GPU Event 区间，不是纯 kernel 活动时间之和。
-其内存峰值包含持久缓冲区和图内存池，不应与 Eager 的峰值视为同一内存布局。
+需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备失败记为 `unsupported_cuda_graph`，表外测例会明确提示缺少固定 K。测其他精度或只测前向时，可以选择 `--execution-mode eager` 并提供对应的 golden。
 
-不支持捕获、替换张量状态或修改 Python 状态的算子返回 `unsupported_cuda_graph`，批量继续其他算子。
-统计/随机算子及 `previous_re` 状态暂需专用 adapter。不静默回退。
-只有显式加 `--graph-fallback eager` 才允许尝试 Eager；OOM 等资源错误不会自动回退。
-JSON/CSV 均记录实际 `execution_mode`、`requested_execution_mode` 和 `fallback_reason`。
+单算子用法：
 
-**批量结果路径已按请求的执行模式分开**（精度与 golden 可复用）：
+```bash
+CUDA_VISIBLE_DEVICES=0 python benchmark_operator.py \
+  --file ../operators/CFConv.py --mode performance --device cuda --dtype fp32 \
+  --with-backward --output results/CFConv.performance.json
+```
+
+上述命令的批量结果：
 
 ```text
-results/graph_batch/forward_backward/
-├── golden/<算子名>/
-├── accuracy/cuda/fp32/<算子名>.json
-├── perf/cuda/fp32/cuda_graph/<算子名>.json
-├── logs/perf/cuda/fp32/cuda_graph/<算子名>.log
-└── reports/cuda/fp32/cuda_graph/all.report.csv
+<output-dir>/forward_backward/perf/cuda/fp32/cuda_graph/<算子名>.json
+<output-dir>/forward_backward/reports/cuda/fp32/cuda_graph/performance.report.csv
+<output-dir>/forward_backward/reports/cuda/fp32/cuda_graph/performance.summary.json
 ```
 
-显式回退结果仍位于请求的 `cuda_graph/` 目录，查看实际 `execution_mode=eager`，不能当作 Graph 成绩。
-切换为 Eager 时，性能与 all/performance 报告目录中的 `cuda_graph/` 对应变为 `eager/`。
-仅运行 validate/golden 的报告目录保持旧结构。下文旧路径示例中的 perf、all/performance reports
-请补上执行模式这一层；单算子 `--output` 仍完全由调用者指定。
+使用 Eager 时，路径中的执行模式层为 `eager`。只测前向时，`forward_backward` 改为 `forward`。下文出现的旧性能路径需补上执行模式这一层。
 
-结果保留兼容字段 `kernel_time_us`（Event 耗时中位数），另提供更明确的
-`device_elapsed_median_us`；`mean_time_us` 为均值，`wall_time_us` 为墙钟中位数，
-`wall_mean_time_us` 为墙钟均值。`samples.device_elapsed_us/wall_us` 保存原始采样，
-`std_time_us/cv_pct` 描述**单轮采样内**波动，不是独立多轮均值之间的 CV。
-汇总 CSV 包含这些指标；不同执行模式不会合并覆盖，性能 baseline 也必须匹配实际执行模式。
+在 CSV 中查看 `mean_time_us` 和实际 K（`graph_repeats`）。K&gt;1 时均值和 P95 都基于组平均样本。单算子 JSON 保存归一化样本、整图样本与实际预热时长。`metrics.cv_pct` 描述单轮样本的波动。跨轮比较时，用相同配置的各轮 `mean_time_us` 另算样本 CV。
 
-多卡脚本同样默认 Graph；用 `EXECUTION_MODE=eager` 切换，
-`GRAPH_FALLBACK=eager` 显式允许回退。
+多卡脚本默认用 CUDA Graph，可通过 `EXECUTION_MODE=eager` 切换执行方式。
 
 原目录中的 PyTorch 脚本已移至本目录；现在从 `pytorch/` 执行下列命令。分级配置与 JAX 工具共用上一级的 `accuracy_policy.json`。文件命名迁移及全部路径参数见[总 README](../README.md)。
 
@@ -101,7 +81,7 @@ cd /mnt/shared-storage-user/ailab-sys/chenyuxiao/Operate/ai4s_op/ai4s_operator_t
 python -c 'import torch; print("PyTorch:", torch.__version__); print("CUDA:", torch.cuda.is_available())'
 ```
 
-当前支持 CPU、CUDA，以及使用 PyTorch CUDA 接口的兼容设备。`GraphTransformerConv` 额外需要 `torch-geometric`。脚本不会安装依赖或申请 Slurm 资源，应在已获得资源的环境中运行。
+当前支持 CPU、CUDA，以及使用 PyTorch CUDA 接口的兼容设备。脚本不会安装依赖或申请 Slurm 资源，应在已获得资源的环境中运行。
 
 先确定本轮的三个设置：
 
@@ -347,7 +327,7 @@ summary 的 `stage_status_counts` 统计的是**阶段记录数**，不是去重
 
 ```bash
 python benchmark_batch.py --mode all \
-    --device cuda --dtype fp32 --accept-grade S \
+    --device cuda --dtype fp32 --accept-grade S --execution-mode eager \
     --output-dir results/batch
 ```
 
@@ -368,7 +348,7 @@ python benchmark_batch.py --mode validate \
     --output-dir results/batch_fp16
 
 python benchmark_batch.py --mode performance \
-    --device cuda --dtype fp16 --with-backward --accept-grade B \
+    --device cuda --dtype fp16 --with-backward --accept-grade B --execution-mode eager \
     --output-dir results/batch_fp16
 ```
 
@@ -549,4 +529,4 @@ results/batch_8gpu/
 └── multi_gpu.summary.json
 ```
 
-如果只测前向，可执行 `WITH_BACKWARD=0 bash run_multi_gpu_batch.sh ...`。如果 8 卡性能都要测试而不受精度等级门禁限制，可执行 `SKIP_ACCURACY_GATE=1 bash run_multi_gpu_batch.sh ...`。这是一种不同算子之间的任务并行，不是把同一个算子拆到 8 张卡上；详见总 README 的分布式边界说明。
+如果只测前向，可执行 `EXECUTION_MODE=eager WITH_BACKWARD=0 bash run_multi_gpu_batch.sh ...`。如果 8 卡性能都要测试而不受精度等级门禁限制，可执行 `SKIP_ACCURACY_GATE=1 bash run_multi_gpu_batch.sh ...`。这是一种不同算子之间的任务并行，不是把同一个算子拆到 8 张卡上；详见总 README 的分布式边界说明。
