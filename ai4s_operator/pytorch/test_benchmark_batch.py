@@ -23,6 +23,7 @@ class BatchTests(unittest.TestCase):
 
             def validate_child(command, path, log, mode, op, args):
                 self.assertEqual(mode, "validate")
+                self.assertNotIn("--keep-timing-samples", command)
                 write_json(path, {"status": "success", "timing": timing})
                 return {"op": op.stem, "mode": mode, "status": "success"}
 
@@ -41,6 +42,33 @@ class BatchTests(unittest.TestCase):
             self.assertEqual([row["mode"] for row in summary["outcomes"]], ["validate"])
             self.assertIn(str(accuracy), summarize.call_args.args[0])
             self.assertFalse(any("/perf/" in arg for arg in summarize.call_args.args[0]))
+
+    def test_combined_eager_retains_full_timing_samples(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            operators = root / "operators"
+            operators.mkdir()
+            (operators / "Example.py").write_text("import torch\n")
+            output = root / "results"
+            timing = {"execution_mode": "eager", "iterations": 100, "metrics": {"mean_time_us": 10}}
+
+            def validate_child(command, path, log, mode, op, args):
+                self.assertEqual(mode, "validate")
+                self.assertIn("--keep-timing-samples", command)
+                write_json(path, {"status": "success", "timing": timing})
+                return {"op": op.stem, "mode": mode, "status": "success"}
+
+            argv = ["benchmark_batch.py", "--mode", "all", "--skip-golden",
+                    "--operator-dir", str(operators), "--output-dir", str(output),
+                    "--device", "cuda", "--execution-mode", "eager",
+                    "--accuracy-repeat", "100", "--iterations", "100"]
+            with (patch("sys.argv", argv), patch("benchmark_batch.golden_ready", return_value=True),
+                  patch("benchmark_batch.run_child", side_effect=validate_child),
+                  patch("benchmark_batch.subprocess.run"), redirect_stdout(io.StringIO())):
+                self.assertEqual(main(), 0)
+
+            performance = output / "forward/perf/cuda/fp32/eager/Example.json"
+            self.assertEqual(read_json(performance)["iterations"], 100)
 
     def test_unsupported_graph_status_survives_child_error(self):
         with TemporaryDirectory() as tmp:

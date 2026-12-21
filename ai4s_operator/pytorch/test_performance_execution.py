@@ -213,9 +213,11 @@ class CUDAReplayTests(unittest.TestCase):
             torch.testing.assert_close(model.weight.grad, (inputs[0]+1).sum())
 
     def test_forward_only_and_python_state_rejection(self):
-        graph = GraphExecution(torch.nn.ReLU().cuda(), [torch.randn(8, device="cuda")], False, False,
-                               runner.fresh_inputs, tensor_leaves)
+        with patch.object(torch, "allclose", side_effect=AssertionError("unexpected numerical comparison")):
+            graph = GraphExecution(torch.nn.ReLU().cuda(), [torch.randn(8, device="cuda")], False, False,
+                                   runner.fresh_inputs, tensor_leaves)
         self.assertEqual(graph.check["status"], "passed")
+        self.assertEqual(graph.check["scope"], "capture_and_replay")
         class Stateful(torch.nn.Module):
             def __init__(self):
                 super().__init__(); self._count = 0

@@ -16,8 +16,8 @@ import time
 from pathlib import Path
 
 import torch
-from accuracy_grading import (compare_outputs, grade_cfg, is_pass, load_policy,
-                                resolve_fraction, tensor_leaves, worst_grade)
+from accuracy_grading import (compare_outputs, grade_cfg, grade_window_settled, is_pass, load_policy,
+                                resolve_fraction, select_validation_result, tensor_leaves, worst_grade)
 from cuda_graph_runner import GraphExecution, GraphUnsupported
 from fixed_graph import case_fingerprint, check_fixed_graph_options, load_fixed_graph_table
 from graph_configuration import choose_repeats, load_plan, parse_repeats, save_plan
@@ -348,47 +348,20 @@ def run_validate(args, device, policy, override):
     wall_timings.clear()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
-    # Adaptive comparison: execution always runs `repeat` times because timing needs
-    # every sample, but the expensive golden comparison stops early once the grade is
-    # settled. Operators whose repeats disagree are compared in full.
+    # Stop once the recent combined grades agree.
+    # Combined eager accuracy/performance runs can still request full timing samples.
     probe = max(1, min(int(getattr(args, "accuracy_probe", 10) or 10), repeat))
-    runs = []
-    settled = False
+    runs, grades = [], []
     for _i in range(repeat):
-        if settled:
-            _timed_run()
-            continue
         res = _one_run()
         runs.append(res)
-        if len(runs) >= probe:
-            keys = {(r.get("accuracy_grade"), r.get("forward_grade"),
-                     (r.get("gradient_evaluation") or {}).get("accuracy_grade")) for r in runs}
-            settled = len(keys) == 1
-    # Median iteration: a real, complete observation at the 50th percentile of the
-    # grade distribution. Avoids both the plurality trap of a mode vote and the
-    # synthetic component-wise median that may combine incompatible measurements.
-    def _rank_key(res):
-        g = res.get("accuracy_grade")
-        return (cfg["rank"].get(g, len(cfg["rank"])), -(res.get("metrics", {}).get("cosine_similarity") or 0.0))
-    runs_sorted = sorted(runs, key=_rank_key)
-    result = runs_sorted[len(runs_sorted) // 2]
-    # No dominant outcome means the median is a coin flip; report U rather than
-    # pretending a grade. Sampling more cannot resolve a genuinely balanced split.
-    _thr = float(cfg.get("indeterminate_below_agreement", 0.6) or 0.6)
-    if len(runs) > 1:
-        _n = len(runs)
-        _share = sum(1 for r in runs if r.get("accuracy_grade") == result.get("accuracy_grade")) / _n
-        result["grade_agreement"] = _share
-        if _share < _thr:
-            # No dominant outcome. Keep a real grade for display — the best one the
-            # operator actually achieved — but flag it, so a reader never mistakes a
-            # coin-flip median for a settled result. Distribution and agreement stay
-            # alongside for the full picture.
-            result["accuracy_grade"] = runs_sorted[0].get("accuracy_grade")
-            result["undetermined"] = True
-            result["undetermined_reason"] = (
-                f"no dominant grade: reported grade holds {_share:.0%} of {_n} repeats "
-                f"(threshold {_thr:.0%}); showing best observed grade")
+        grades.append(res["accuracy_grade"])
+        if grade_window_settled(grades, probe, cfg):
+            break
+    if getattr(args, "keep_timing_samples", False):
+        for _ in range(repeat - len(runs)):
+            _timed_run()
+    result = select_validation_result(runs, probe, cfg)
     if repeat > 1:
         def _dist(key):
             return {g: sum(1 for r in runs if r.get(key) == g) for g in cfg["order"]
@@ -396,7 +369,7 @@ def run_validate(args, device, policy, override):
         # accuracy_repeat is how many repeats were actually COMPARED (adaptive may
         # stop early); iterations under timing is how many were executed.
         result["accuracy_repeat"] = len(runs)
-        result["accuracy_executed"] = repeat
+        result["accuracy_executed"] = len(timings)
         result["accuracy_probe"] = probe
         result["grade_samples"] = [r.get("accuracy_grade") for r in runs]
         result["grade_distribution"] = _dist("accuracy_grade")
@@ -734,11 +707,12 @@ def main():
                         help="acceptance grade; defaults to the policy grades.accept_grade")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
     parser.add_argument("--accuracy-probe", type=int, default=10,
-                        help="compare this many repeats first; stop comparing once they all agree "
-                             "(execution still runs --accuracy-repeat times for timing)")
+                        help="consecutive matching combined grades required to stop validation")
     parser.add_argument("--accuracy-repeat", type=int, default=1,
-                        help="repeat graded validation N times and report the median iteration "
-                             "(plus the grade distribution); 1 keeps single-shot behaviour")
+                        help="maximum graded validation repeats; report median iteration and grade distribution; "
+                             "1 keeps single-shot behaviour")
+    parser.add_argument("--keep-timing-samples", action="store_true",
+                        help="continue execution to --accuracy-repeat for combined performance timing")
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--experimental-graph-options", action="store_true",

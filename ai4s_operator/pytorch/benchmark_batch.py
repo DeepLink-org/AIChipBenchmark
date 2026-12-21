@@ -216,9 +216,12 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--policy", type=Path, default=SCRIPT_DIR.parent / "accuracy_policy.json")
     parser.add_argument("--transcendental-factor", type=int, choices=[1, 2, 3], default=1)
-    parser.add_argument("--accuracy-probe", type=int, default=10)
+    parser.add_argument("--accuracy-probe", type=int, default=10,
+                        help="consecutive matching combined grades required to stop validation")
     parser.add_argument("--accuracy-repeat", type=int, default=1,
-                        help="repeat graded validation N times; the child reports the median iteration")
+                        help="maximum graded validation repeats; the child reports the median iteration")
+    parser.add_argument("--keep-timing-samples", action="store_true",
+                        help="retain full validation timing samples for performance reporting")
     parser.add_argument("--timeout", type=float, help="optional timeout in seconds for each operator/stage")
     parser.add_argument("--dry-run", action="store_true", help="print planned commands only; no operators or writes")
     args = parser.parse_args()
@@ -327,7 +330,10 @@ def main():
         if not use_inputs_without_golden:
             target_args += ["--golden", str(golden)]
         if args.mode in ("all", "validate"):
-            outcomes.append(run_child(target_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
+            reuse_validation_timing = (args.mode == "all" and execution != "cuda_graph"
+                                       and args.accuracy_repeat == args.iterations)
+            timing_args = ["--keep-timing-samples"] if args.keep_timing_samples or reuse_validation_timing else []
+            outcomes.append(run_child(target_args + timing_args + ["--mode", "validate", "--accept-grade", args.accept_grade,
                                                      "--transcendental-factor", str(args.transcendental_factor),
                                                      "--accuracy-repeat", str(args.accuracy_repeat),
                                                      "--accuracy-probe", str(args.accuracy_probe),
@@ -339,7 +345,7 @@ def main():
             if not args.dry_run:
                 report_paths.append(accuracy)
                 # Reuse timing only in combined Eager runs. Validate-only runs write accuracy results.
-                if (args.mode == "all" and execution != "cuda_graph" and args.accuracy_repeat == args.iterations
+                if (reuse_validation_timing
                         and (outcomes[-1]["status"] == "success" or args.skip_accuracy_gate)
                         and _split_timing(accuracy, performance, execution)):
                     report_paths.append(performance)
