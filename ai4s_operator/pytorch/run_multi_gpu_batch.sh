@@ -147,7 +147,11 @@ run_gpu_worker() {
         --warmup "${WARMUP}" --iterations "${iterations}" --output-dir "${worker_output}"
         --execution-mode "${EXECUTION_MODE}" --graph-fallback "${GRAPH_FALLBACK}"
         "${backward_args[@]}")
-    if [ "${worker_mode}" = "all" ]; then command+=(--skip-golden); fi
+    if [ "${worker_mode}" = "all" ]; then
+        command+=(--skip-golden)
+    else
+        command+=(--keep-timing-samples)
+    fi
     if [ "${SKIP_GOLDEN}" = "1" ]; then command+=(--golden-dir "${GOLDEN_DIR}"); fi
     if [ "${SKIP_ACCURACY_GATE}" = "1" ]; then command+=(--skip-accuracy-gate); fi
     "${command[@]}"

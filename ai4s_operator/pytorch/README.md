@@ -2,7 +2,7 @@
 
 ## 性能执行方式：默认 CUDA Graph
 
-从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 211 个 FP32 前向＋反向测例。
+从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 221 个 FP32 前向＋反向测例。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
@@ -13,7 +13,7 @@ CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
 
 每个测例在各 GPU 上使用相同的 K，先预热 20 次图重放，再用 CUDA Event 计时 100 次。每个样本取整图耗时除以 K。命令用 seed 42 重建输入和初始模型状态，并校验它们与标定测例一致。已有对应的 golden 时，也可以通过 `--golden-dir` 提供。
 
-需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备失败记为 `unsupported_cuda_graph`，表外测例会明确提示缺少固定 K。测其他精度或只测前向时，可以选择 `--execution-mode eager` 并提供对应的 golden。
+需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备阶段检查捕获和重放能否执行，失败记为 `unsupported_cuda_graph`；计算精度由 Golden 分级测试判断。表外测例会明确提示缺少固定 K。测其他精度或只测前向时，可以选择 `--execution-mode eager` 并提供对应的 golden。
 
 单算子用法：
 
@@ -92,6 +92,12 @@ python -c 'import torch; print("PyTorch:", torch.__version__); print("CUDA:", to
 | 验收门槛 | `--accept-grade S` | 只有 S 级进入性能阶段；可按项目要求改成 A 或 B |
 
 脚本默认门槛是 B；本文明确指定 S，作为高精度 AI4S 测试示例。门槛只控制是否验收及是否测性能，不会改变计算出的精度等级。
+
+### 自适应精度比较
+
+使用 `--accuracy-repeat 100 --accuracy-probe 10` 时，每次精度比较后检查最近连续 10 次综合等级。若等级完全一致，即以该等级结束精度比较。否则继续采样，最多比较 100 次。达到上限仍未稳定时，取全部历史样本的中位综合等级。若该等级的一致率低于策略阈值（默认 60%），保留中位等级及其对应的实际观测结果，同时标记 `undetermined=true`。前向、反向及综合等级分布仍统计全部已比较的样本。
+
+独立精度测试停止比较时同时停止计算。JSON 中的 `accuracy_repeat`、`accuracy_executed` 和 `timing.iterations` 记录实际比较及执行次数。合并精度与性能计时的 Eager 流程保留所需的完整计时样本。独立性能测试仍按原有预热、K 值和采样次数执行。
 
 ## 2. 首次测试：一条命令完成全部阶段
 

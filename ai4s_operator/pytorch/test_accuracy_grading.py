@@ -3,8 +3,8 @@ import json
 import unittest
 from pathlib import Path
 
-from accuracy_grading import (compare_tensor, grade_cfg, grade_threshold, is_pass,
-                              load_policy, select_grade, worst_grade)
+from accuracy_grading import (compare_tensor, grade_cfg, grade_threshold, grade_window_settled, is_pass,
+                              load_policy, select_grade, select_validation_result, worst_grade)
 
 try:
     import torch
@@ -23,6 +23,41 @@ def _gf(*grades, fraction=0.999):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_grade_window_stops_after_consecutive_matching_samples(self):
+        cfg = _cfg()
+        self.assertFalse(grade_window_settled(["A"] * 9, 10, cfg))
+        self.assertTrue(grade_window_settled(["A"] * 10, 10, cfg))
+        self.assertFalse(grade_window_settled(["S"] + ["A"] * 9, 10, cfg))
+        self.assertTrue(grade_window_settled(["S"] + ["A"] * 10, 10, cfg))
+        self.assertFalse(grade_window_settled(["A", "B"] * 50, 10, cfg))
+
+    def test_grade_window_overrides_historical_median_and_agreement(self):
+        cfg = _cfg()
+        grades = ["A", "S"] * 10 + ["B"] * 10
+        runs = [{"accuracy_grade": grade, "metrics": {"cosine_similarity": 0.99}}
+                for grade in grades]
+        self.assertTrue(grade_window_settled(grades, 10, cfg))
+        result = select_validation_result(runs, 10, cfg)
+        self.assertEqual(result["accuracy_grade"], "B")
+        self.assertAlmostEqual(result["grade_agreement"], 1 / 3)
+        self.assertFalse(result.get("undetermined", False))
+
+    def test_unsettled_window_uses_existing_median_and_agreement_fallback(self):
+        cfg = _cfg()
+        runs = [{"accuracy_grade": grade} for grade in ["A", "A", "B", "B", "B"] * 20]
+        result = select_validation_result(runs, 10, cfg)
+        self.assertEqual(result["accuracy_grade"], "B")
+        self.assertEqual(result["grade_agreement"], 0.6)
+        self.assertFalse(result.get("undetermined", False))
+        runs = [{"accuracy_grade": grade, "forward_grade": grade}
+                for grade in ["A", "B"] * 50]
+        result = select_validation_result(runs, 10, cfg)
+        self.assertEqual(result["accuracy_grade"], "B")
+        self.assertEqual(result["forward_grade"], "B")
+        self.assertEqual(result["grade_agreement"], 0.5)
+        self.assertTrue(result["undetermined"])
+        self.assertEqual([r["accuracy_grade"] for r in runs], ["A", "B"] * 50)
+
     def test_exact_99_9_percent_boundary(self):
         cfg, gf = _cfg(), _gf("S", "A", "B")
         self.assertEqual(select_grade({"S": 999, "A": 1000, "B": 1000}, 1000, gf, False, cfg), "S")

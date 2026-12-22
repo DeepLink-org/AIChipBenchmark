@@ -27,7 +27,7 @@ DEFAULT_GRADES = {
     "integer_match_grade": "S",
     "integer_mismatch_grade": "C",
     # Below this share of repeats agreeing, the result is flagged undetermined
-    # (the grade shown is the best observed, not a settled median).
+    # while retaining the median grade and its corresponding observation.
     "indeterminate_below_agreement": 0.6,
 }
 
@@ -99,6 +99,40 @@ def select_grade(passed_counts, total, grade_fractions, fatal, cfg):
 def worst_grade(grades, cfg):
     grades = [g for g in grades if g in cfg["rank"]]
     return max(grades, key=cfg["rank"].get) if grades else None
+
+
+def grade_window_settled(grades, window, cfg):
+    """Check whether the most recent window has one valid combined grade."""
+    if len(grades) < window:
+        return False
+    recent_grade = grades[-1]
+    return recent_grade in cfg["rank"] and all(g == recent_grade for g in grades[-window:])
+
+
+def select_validation_result(runs, window, cfg):
+    """Select a real observation from the stable window or the full history."""
+    grades = [r.get("accuracy_grade") for r in runs]
+    settled = grade_window_settled(grades, window, cfg)
+    candidates = runs[-window:] if settled else runs
+
+    def rank_key(res):
+        grade = res.get("accuracy_grade")
+        return (cfg["rank"].get(grade, len(cfg["rank"])),
+                -(res.get("metrics", {}).get("cosine_similarity") or 0.0))
+
+    ordered = sorted(candidates, key=rank_key)
+    # Copy the selected observation so fallback display fields cannot change history.
+    result = dict(ordered[len(ordered) // 2])
+    if len(runs) > 1:
+        agreement = grades.count(result.get("accuracy_grade")) / len(runs)
+        result["grade_agreement"] = agreement
+        threshold = float(cfg.get("indeterminate_below_agreement", 0.6) or 0.6)
+        if not settled and agreement < threshold:
+            result["undetermined"] = True
+            result["undetermined_reason"] = (
+                f"no dominant grade: median grade holds {agreement:.0%} of {len(runs)} repeats "
+                f"(threshold {threshold:.0%}); retaining median grade")
+    return result
 
 
 def tensor_leaves(value, path="output"):

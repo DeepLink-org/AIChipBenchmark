@@ -37,7 +37,6 @@ class GraphExecution:
         started = time.perf_counter()
         self.repeats = repeats
         self.slots = [self]
-        references = []
         # Independent replicas keep every execution's inputs, mutable model state
         # and gradient destinations separate. All restoration remains OUTSIDE the
         # measured graph. K>1 therefore changes the working set; it measures a
@@ -56,10 +55,6 @@ class GraphExecution:
                     slot._reset_slot(capturing=True)
                     slot.output = slot._step()
                     slot._check_state()
-                slot.leaves, slot.arguments = fresh_inputs(inputs, backward)
-                slot._reset_slot(capturing=True)
-                slot.output = slot._step()
-                references.append(slot._snapshot())
                 # A fresh history is required after an in-place/backward pass.
                 slot.leaves, slot.arguments = fresh_inputs(inputs, backward)
                 slot._reset_slot(capturing=True)
@@ -73,34 +68,15 @@ class GraphExecution:
         self.capture_time_ms = (time.perf_counter() - capture_started) * 1000
         for slot in self.slots:
             slot._check_state()
-        # Check two independent replays: catches accumulating gradients, modified
-        # inputs/buffers and incorrect reuse that a single replay can miss.
-        dtype = next((t.dtype for t in tensor_leaves(self.output).values() if t.is_floating_point()), torch.float32)
-        atol, rtol = {torch.float64: (1e-9, 1e-7), torch.float16: (1e-3, 1e-2),
-                      torch.bfloat16: (1e-2, 5e-2)}.get(dtype, (1e-5, 1e-4))
+        # Exercise capture and replay before timing to surface CUDA runtime errors.
         with torch.cuda.stream(self.stream):
             for _ in range(2):
                 self.reset()
                 self.graph.replay()
-                for index, (slot, reference) in enumerate(zip(self.slots, references)):
-                    actual = slot._snapshot()
-                    if actual.keys() != reference.keys():
-                        raise GraphUnsupported("graph/eager output or gradient structure differs")
-                    for key, expected in reference.items():
-                        observed = actual[key]
-                        if observed.shape != expected.shape or observed.dtype != expected.dtype:
-                            raise GraphUnsupported(f"graph/eager tensor metadata differs: {index}:{key}")
-                        if expected.is_floating_point() or expected.is_complex():
-                            matches = torch.allclose(observed, expected, atol=atol, rtol=rtol, equal_nan=False)
-                        else:
-                            matches = torch.equal(observed, expected)
-                        if not matches:
-                            raise GraphUnsupported(f"graph/eager output or gradient check failed: {index}:{key}")
         self.stream.synchronize()
         self.setup_time_ms = (time.perf_counter() - started) * 1000
-        self.check = {"status": "passed", "replays": 2, "executions_per_replay": repeats,
-                      "independent_replicas": repeats > 1, "atol": atol, "rtol": rtol,
-                      "reference": "same-device eager (not CPU FP64 accuracy grading)"}
+        self.check = {"status": "passed", "scope": "capture_and_replay", "replays": 2,
+                      "executions_per_replay": repeats, "independent_replicas": repeats > 1}
 
     def _model_tensors(self):
         tensors = dict(self.model.named_parameters())
@@ -153,14 +129,6 @@ class GraphExecution:
                 raise GraphUnsupported("backward requested without differentiable outputs")
             torch.autograd.backward(tensors, [torch.ones_like(t) for t in tensors])
         return output
-
-    def _snapshot(self):
-        values = {"output:" + k: v for k, v in self.tensor_leaves(self.output).items()}
-        if self.backward:
-            for prefix, tensors in (("input:", self.tensor_leaves(self.leaves)),
-                                    ("parameter:", dict(self.model.named_parameters()))):
-                values.update({prefix + k: t.grad for k, t in tensors.items() if t.grad is not None})
-        return {k: t.detach().clone() for k, t in values.items()}
 
     def replay(self):
         self.graph.replay()

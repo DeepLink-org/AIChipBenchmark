@@ -85,6 +85,12 @@
       "input_sha256": "9f71cdc6a6814d2f6bc24e8fe49f74b62682031c6da070075d9d8e90b735f2b0",
       "source_sha256": "030cc433e3dad050fe187414c63bda6cf91a22283d61d9dce9890fa74d09b4be"
     },
+    "AttentionLS": {
+      "case_id": "54e5a9c76b16a7d54a723b97f321687b6a4c20401f8f7a175562a034f7a689e3",
+      "graph_repeats": 1,
+      "input_sha256": "16678a8ca50351162de2f8a23e53a4177198ac20c227c03239e43f83c4207cec",
+      "source_sha256": "e75c38874c730926f9e65320cd1da15d17636ed069da59146eb172170c7b3409"
+    },
     "BacformerProteinEmbeddingFusion": {
       "case_id": "6fbad6a661ced544185d12acc8aaf0278fb163c549a144a83b7db7bb1bdd50dc",
       "graph_repeats": 3,
@@ -120,6 +126,12 @@
       "graph_repeats": 1,
       "input_sha256": "18641e5b783070dab154c1c0eb46f2bfafa1459ca428595e5b4b587c6147d2c5",
       "source_sha256": "498121086a455ea4379f7baa9066eea15938ade93f9a26ffb2a3d3a435566de4"
+    },
+    "CentreRandomAugmentation": {
+      "case_id": "fedecd77fea169b42ebf6b19138b897f8646c4e6e56066221667cee63cdf2d5e",
+      "graph_repeats": 4,
+      "input_sha256": "941e65f72de077851edc730e722f997754872874059d38dd230c4295ccffdcee",
+      "source_sha256": "33dbb157786e2aa0025be737bcb1752f6851c4d1ac71eba8877bfddc5ef74548"
     },
     "ChannelWiseTensorProduct": {
       "case_id": "0f08efcf942ea5c6d8180fbdf33a05fc4b1194898fd932ae985b548b4ade909c",
@@ -192,6 +204,12 @@
       "graph_repeats": 1,
       "input_sha256": "49515a2e2ff587045fb38660823db62c8b16926081322bf84b8ef7c9bb1d79ed",
       "source_sha256": "cf8737c1b3a5935eaaaf8c10e07eda62e0c755dbdf7fdb9137f0f9a33d078e5d"
+    },
+    "CrossFormerCrossEmbed": {
+      "case_id": "726afc01d20e6ea2bba54099b6af9c0120826331ef1c16827087b1a7cdd5b300",
+      "graph_repeats": 1,
+      "input_sha256": "c1fe17eaed5fc73648ee666bf60b970376efb0a67ddebae0df3cb014c618c68f",
+      "source_sha256": "c6e415f42a97c7674c99b0d3a6381f304cd57d971f33a8a623f53b5c9f5b55bc"
     },
     "CrystalGraphConvNet": {
       "case_id": "ec280bdb614c4220f6f2036c93801062db7b788367d057af972ece242ca9a9b5",
@@ -276,6 +294,12 @@
       "graph_repeats": 1,
       "input_sha256": "7888cc6d75f537fe9d9b5f89bacdc5373a5cabba860ad451fb1cae93c38163cc",
       "source_sha256": "02a4198fb2dbdb48787844df34374bfd147a1e3449cb9f8a38bdbb21977f715d"
+    },
+    "EquivariantMultiHeadAttention": {
+      "case_id": "c560008906860f6fc886560393fefcc52cec8ca561e7f9fec130894e0ec5f651",
+      "graph_repeats": 1,
+      "input_sha256": "7a7a851a1ffd17764089f4b3e406a0de2b2587a0bbf3f2e36eede82d71808e63",
+      "source_sha256": "47085c3f8625bb17a6555fbcc5b7fb31b653b5d6f261d1f61acc29c09c5e6b77"
     },
     "EulerSolver": {
       "case_id": "d9003521e512d27ad6b55a826c598f3876b30ac75944a85e3a0312e11dfc8bf0",
@@ -481,6 +505,12 @@
       "input_sha256": "210589132b4cc6560390cc05c5f2630992a072d426c54e681a9127c1bb811926",
       "source_sha256": "b70caed4a4ff61d0ed8b9d8d824987d1cd287cdea8abb3aac23da343130c8b92"
     },
+    "GraphTransformerConv": {
+      "case_id": "8e27a5b87d532180cc9f18e8867e80a90e15156a92333277efbd718556776001",
+      "graph_repeats": 1,
+      "input_sha256": "583a81bbb59b9e5d10f3c7feeb1b61b37ede138451f40c894e1d302e10ef53d2",
+      "source_sha256": "21d5acf0f6d7b060a1e335a653852c53efb6b641e6a014a390d3a7d17c570967"
+    },
     "GroupNormSiLU": {
       "case_id": "f7fcdf003ac7202cd03df0c3c8cf6d9b2258f77aedcdc3c9f76d0c043ebbb5a0",
       "graph_repeats": 1,
@@ -589,6 +619,12 @@
       "input_sha256": "da8b399ca1dd69ee6f9b99469b956b7d5e3295adc807ff7e5bc8b977d9ab53d3",
       "source_sha256": "1a5c2827f9d8928d27be81a6ec9b7693c9d8024b4a5ba3da8d64aff5875dbcac"
     },
+    "MatformerConv": {
+      "case_id": "02a185eca87356facce1f4591323263433ade608768c32a6a2c2113e4206c732",
+      "graph_repeats": 1,
+      "input_sha256": "511267c69fadaa870f12ed93848f7906dc9d53cb006f63ee7183afd40066e076",
+      "source_sha256": "94f8b7efb16ed1ca147f252c5f1fbb2f5e46c53641da751e39e53027b96ff6dc"
+    },
     "MatterGenGemNetTripletInteraction": {
       "case_id": "ee6b8565c46f459462ad19e192a7772d531cf4cffcca1967a804d68a80186c51",
       "graph_repeats": 2,
@@ -685,6 +721,12 @@
       "input_sha256": "381fd5f8c36df4c1be9e6579594b0233f75dd83b8fe97e682b1a5a5f6ba516cf",
       "source_sha256": "1e702212eb7ea3c5a4c77676df921c7b205e20a54d861c224a3bf4ae19224fb1"
     },
+    "MultiDilatedAttentionBlock": {
+      "case_id": "d9c05c4039ac1f18d97d93bfb4eab8c9c593a577418df5a567f5f08f5e2d7a0e",
+      "graph_repeats": 1,
+      "input_sha256": "63097f9861a1ed49987d77f7c4c5212cdf915391f4e831ebe9d7c80682cb0113",
+      "source_sha256": "c208be1cc08b8c061727f688f5d211f211cf339bf76cc151d455fe1edb33a53f"
+    },
     "MultiDilatedAttentionHead": {
       "case_id": "d5b542f3db2d278bb68d54db951420b1bb296a36725cbcf8e1bbb4e6979720b4",
       "graph_repeats": 1,
@@ -696,6 +738,12 @@
       "graph_repeats": 1,
       "input_sha256": "a4e338dc89ce26b873cc2b952d9a4bf031ef6bd01fa38b25df25588ce06c37f5",
       "source_sha256": "96f27044acf05c6e98b85bba71d2a421dc1eed9574221819fd6afc7c76cedaba"
+    },
+    "NoiseConditioning": {
+      "case_id": "c26b6354b5030cdf91f2b3e82dc966117860bee1453a5c1c11dfd39d15de3361",
+      "graph_repeats": 1,
+      "input_sha256": "425f7b1592977745c53979a42a982929de549fa3d17b3490225a8fec30d41ffc",
+      "source_sha256": "91626b583942d6ee894e9461a443d381f5179713a771de2d5e54048ea96acb33"
     },
     "PDENet": {
       "case_id": "ba9d0992e34fead1e88b37153a934f680babf1cb678844d379c6b0799f1ee731",
@@ -732,6 +780,12 @@
       "graph_repeats": 13,
       "input_sha256": "67ce978cf15fcacaa18a40e17a3262d21e43633584be9b8aba065f9b54f8d55c",
       "source_sha256": "6593954dbfe6d110adea09088cbe2432bc8f6fb9b6cdc4f79058d3b1e4b63506"
+    },
+    "PixelShuffleUpsampler4x": {
+      "case_id": "451ace77ca39eb516f912ce29fa5c97ebb47b0b8e93efefa3b6e2633890e6a99",
+      "graph_repeats": 2,
+      "input_sha256": "b29396a2ad583ca474d54137f1d7208f9ea178a2c87eb57dcbd0a89f1004f4c3",
+      "source_sha256": "43d9dd1f257b326d2903750b87ef172c8b6a120b08ca27e4442586463d31c6d4"
     },
     "Precious3KGModalEmbeddingProjection": {
       "case_id": "82a10ea3739b1e48b8cc2bb4d63c1d84f3965296bc97e59cdecafd5b22781b96",
@@ -1032,6 +1086,12 @@
       "graph_repeats": 1,
       "input_sha256": "265ac07fa7d26148b0fd182733eb66ba7a0a142a6b8d8667fa57593113a24ebe",
       "source_sha256": "e08888f1a754456f306f28611676799187c2054f6d6c66a8dd44b2586cca35a4"
+    },
+    "WeatherResidualConvBlock": {
+      "case_id": "864dd2a8525330d6bc2429df6dc80cb1069d1d02942fe40dd0cd6f7f92c7949c",
+      "graph_repeats": 4,
+      "input_sha256": "c75cc0817a115ae95cd51b1ee6d4e2951990aff06f2a80edf6f3ea260b035597",
+      "source_sha256": "501c3d2d815025967440c6f2c901636d663290d162fb3516b6173dfd63960c18"
     },
     "WeightedEdgeConv": {
       "case_id": "77027ac2433e08d19c4dbe7df87690e7dd10e83dbc151ba8c3ddf6b6707d0ac8",
