@@ -2,7 +2,7 @@
 
 ## 性能执行方式：默认 CUDA Graph
 
-从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 221 个 FP32 前向＋反向测例。
+从 `ai4s_operator/pytorch/` 运行。下面只跑一轮性能，覆盖 [固定 K 表](fixed_graph_repeats.json)中的 266 个 FP32 前向＋反向测例。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
