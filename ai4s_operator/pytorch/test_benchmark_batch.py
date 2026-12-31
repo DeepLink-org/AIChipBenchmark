@@ -12,6 +12,19 @@ from benchmark_batch import accuracy_ready, main, read_json, run_child, select_o
 
 class BatchTests(unittest.TestCase):
 
+    def test_fixed_graph_tables_are_separate(self):
+        from fixed_graph import load_fixed_graph_table
+
+        with TemporaryDirectory() as tmp:
+            backward = Path(tmp) / "backward.json"
+            forward = Path(tmp) / "forward.json"
+            write_json(backward, {"profile": {"with_backward": True}})
+            write_json(forward, {"profile": {"with_backward": False}})
+            with (patch("fixed_graph.TABLE_PATH", backward),
+                  patch("fixed_graph.FORWARD_TABLE_PATH", forward)):
+                self.assertTrue(load_fixed_graph_table()["profile"]["with_backward"])
+                self.assertFalse(load_fixed_graph_table(False)["profile"]["with_backward"])
+
     def test_validate_keeps_timing_only_in_accuracy_output(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -264,7 +264,7 @@ def main():
     try:
         operators = select_operators(args.operator_dir, args.operator_list)
         if fixed_graph:
-            table = load_fixed_graph_table()
+            table = load_fixed_graph_table(args.with_backward)
             check_fixed_graph_options(args, table["profile"])
             fixed_cases = table["cases"]
             if args.mode == "performance" and args.operator_list is None:

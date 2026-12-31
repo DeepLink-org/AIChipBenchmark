@@ -11,9 +11,18 @@ CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
   --output-dir "results/perf_$(date +%Y%m%d_%H%M%S)"
 ```
 
+只测 FP32 前向时，省略 `--with-backward`，自动读取[前向固定 K 表](fixed_graph_repeats_forward.json)。
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python benchmark_batch.py \
+  --mode performance --device cuda --dtype fp32 \
+  --skip-accuracy-gate \
+  --output-dir "results/forward_$(date +%Y%m%d_%H%M%S)"
+```
+
 每个测例在各 GPU 上使用相同的 K，先预热 20 次图重放，再用 CUDA Event 计时 100 次。每个样本取整图耗时除以 K。命令用 seed 42 重建输入和初始模型状态，并校验它们与标定测例一致。已有对应的 golden 时，也可以通过 `--golden-dir` 提供。
 
-需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备阶段检查捕获和重放能否执行，失败记为 `unsupported_cuda_graph`；计算精度由 Golden 分级测试判断。表外测例会明确提示缺少固定 K。测其他精度或只测前向时，可以选择 `--execution-mode eager` 并提供对应的 golden。
+需要限定算子时，加 `--operator-list <清单文件>`，每行一个算子文件名。图准备阶段检查捕获和重放能否执行，失败记为 `unsupported_cuda_graph`；计算精度由 Golden 分级测试判断。表外测例会明确提示缺少固定 K。测其他精度时，可以选择 `--execution-mode eager` 并提供对应的 golden。
 
 单算子用法：
 

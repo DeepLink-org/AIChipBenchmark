@@ -784,7 +784,7 @@ def main():
         if device.type not in ("cpu", "cuda"):
             raise ValueError("this runner currently supports CPU and CUDA-compatible backends")
         if fixed_graph:
-            table = load_fixed_graph_table()
+            table = load_fixed_graph_table(args.with_backward)
             check_fixed_graph_options(args, table["profile"])
             entry = table["cases"].get(args.file.stem)
             if entry is None:

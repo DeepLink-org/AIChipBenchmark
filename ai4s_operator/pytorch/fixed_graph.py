@@ -6,16 +6,21 @@ from pathlib import Path
 
 
 TABLE_PATH = Path(__file__).with_name("fixed_graph_repeats.json")
+FORWARD_TABLE_PATH = TABLE_PATH.with_name("fixed_graph_repeats_forward.json")
 
 
-def load_fixed_graph_table():
-    return json.loads(TABLE_PATH.read_text(encoding="utf-8"))
+def load_fixed_graph_table(with_backward=True):
+    path = TABLE_PATH if with_backward else FORWARD_TABLE_PATH
+    if not path.is_file():
+        raise ValueError(f"missing fixed Graph table: {path.name}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def check_fixed_graph_options(args, profile):
     if (args.dtype, args.with_backward, args.seed) != (
             profile["dtype"], profile["with_backward"], profile["seed"]):
-        raise ValueError("the fixed Graph table requires --dtype fp32 --with-backward --seed 42")
+        scope = "with --with-backward" if profile["with_backward"] else "without --with-backward"
+        raise ValueError(f"the fixed Graph table requires --dtype fp32 --seed 42 {scope}")
     if (args.warmup, args.iterations, args.warmup_seconds) != (
             profile["warmup"], profile["iterations"], 0):
         raise ValueError("the fixed Graph table requires --warmup 20 --iterations 100")
